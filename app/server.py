@@ -23,7 +23,7 @@ MAX_BODY = 65536
 START_TIME = time.time()
 
 _LOCK = threading.Lock()
-GAME = S.BalancedNationSim(npc_per_nation=40, seed=42, wars_enabled=True, preset="four_corners")
+GAME = S.BalancedNationSim(npc_per_nation=40, seed=42, wars_enabled=True, preset="three_models")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -73,7 +73,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps({
                 "ok": True,
                 "app": "balanced-nation",
-                "version": "0.2.0",
+                "version": "0.3.0",
                 "tick": tick,
                 "n_agents": n_agents,
                 "llm_hook": llm_hook.llm_enabled(),
@@ -114,7 +114,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self._read_json()
 
         if path == "/api/new":
-            preset = str(body.get("preset", "four_corners"))
+            preset = str(body.get("preset", "three_models"))
             nations = body.get("nations")
             npc_per_nation = max(10, min(1000, int(body.get("npc_per_nation", 40))))
             seed = int(body.get("seed", 42))
@@ -167,7 +167,7 @@ class Handler(BaseHTTPRequestHandler):
             seeds = [int(s) for s in seeds[:12]]
             npc_per_nation = max(10, min(250, int(body.get("npc_per_nation", 40))))
             wars_enabled = bool(body.get("wars_enabled", True))
-            preset = str(body.get("preset", "four_corners"))
+            preset = str(body.get("preset", "three_models"))
             res = S.run_multi_seed_experiment(
                 seeds=seeds,
                 npc_per_nation=npc_per_nation,

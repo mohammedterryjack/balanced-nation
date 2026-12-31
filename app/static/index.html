@@ -157,6 +157,7 @@
   .law-interest { background: rgba(239, 68, 68, 0.18); color: #f87171; }
   .law-metal { background: rgba(251, 191, 36, 0.18); color: #fbbf24; }
   .law-fiat { background: rgba(56, 189, 248, 0.18); color: #38bdf8; }
+  .law-defi, .law-crypto { background: rgba(168, 85, 247, 0.22); color: #c084fc; }
 
   canvas.chart { width: 100%; height: 195px; display: block; background: #101720; border-radius: 8px; border: 1px solid var(--border); }
 
@@ -254,6 +255,7 @@
     <div class="drawer" id="drawer-more">
       <div class="btn-group">
         <button onclick="act('migrate')" title="Move your household to the next nation">✈ Migrate Nation</button>
+        <button class="primary" onclick="act('invest_rd')" title="Invest in private R&amp;D company for patent dividends">🔬 Fund R&amp;D</button>
         <button id="btn-spec" onclick="act('speculate')" title="Bet on price moves (banned under Islamic law)">🎲 Speculate</button>
       </div>
     </div>
@@ -297,7 +299,9 @@
     <div class="field">
       <label>World Preset (Laws lock at start; resources shuffled fairly per seed)</label>
       <select id="in-preset">
-        <option value="four_corners">4 Nations — All 4 Law Combos</option>
+        <option value="three_models">3 Models — Islamic Gold, Interest Fiat &amp; DeFi Crypto (Default)</option>
+        <option value="five_nations">5 Nations — All 5 Economic Models</option>
+        <option value="four_corners">4 Nations — Islamic &amp; Interest (Gold &amp; Fiat)</option>
         <option value="classic_duel">2 Nations — Islamic Gold vs Interest Fiat</option>
         <option value="islamic_peace">2 Nations — Both Islamic (Mediation)</option>
         <option value="single_peace">1 Nation — Peaceful Economy</option>
@@ -335,11 +339,11 @@ let BUSY = false;
 
 const JOB_COLORS = {
   farmer: "#4ade80", woodcutter: "#86efac", quarryman: "#94a3b8", miner: "#cbd5e1",
-  weaver: "#e879f9", smith: "#fb923c", merchant: "#facc15", banker: "#60a5fa", unemployed: "#64748b",
+  weaver: "#e879f9", smith: "#fb923c", merchant: "#facc15", banker: "#60a5fa", scholar: "#38bdf8", unemployed: "#64748b",
 };
 const ROLE_ICONS = {
   farmer: "🌾", woodcutter: "🪵", quarryman: "🪨", miner: "⛏",
-  weaver: "🧵", smith: "🔧", merchant: "⚖️", banker: "🏦",
+  weaver: "🧵", smith: "🔧", merchant: "⚖️", banker: "🏦", scholar: "🔬",
 };
 const RES_META = [
   ["farmland", "🌾 Soil"], ["forest", "🪵 Forest"], ["quarry", "🪨 Quarry"],
@@ -497,7 +501,7 @@ function render() {
 
   // Law-aware labels
   document.getElementById("lbl-give").textContent = p.finance === "islamic" ? "Waqf" : "Charity";
-  document.getElementById("btn-borrow").textContent = p.finance === "islamic" ? "Musharakah (0%)" : "Interest Loan";
+  document.getElementById("btn-borrow").textContent = p.finance === "islamic" ? "Musharakah (0%)" : (p.finance === "defi" ? "DeFi Loan (150%)" : "Interest Loan");
   const sb = document.getElementById("btn-spec");
   sb.classList.toggle("disabled", p.finance === "islamic");
   sb.textContent = p.finance === "islamic" ? "🎲 Speculate (Banned)" : "🎲 Speculate";
@@ -532,7 +536,7 @@ function render() {
           </div>
           <div>
             <span class="law-tag law-${n.finance}">${n.finance}</span>
-            <span class="law-tag law-${n.money === "commodity" ? "metal" : "fiat"}">${n.money === "commodity" ? "gold" : "fiat"}</span>
+            <span class="law-tag law-${n.money === "commodity" ? "metal" : (n.money === "crypto" ? "crypto" : "fiat")}">${n.money === "commodity" ? "🪙 gold" : (n.money === "crypto" ? "₿ crypto" : "💵 fiat")}</span>
           </div>
         </div>
         <div class="ncard-kpis">
@@ -547,7 +551,9 @@ function render() {
             <span>Poverty: <b style="color:var(--ink)">${n.poverty_pct.toFixed(0)}%</b></span>
             <span>Debt: <b style="color:var(--ink)">${Math.round(n.total_debt)}</b></span>
             <span>Wars: <b style="color:var(--ink)">${n.wars_fought}</b></span>
+            <span>Techs: <b style="color:var(--ink)">🔬 ${n.techs_count || 0}/10</b></span>
           </div>
+          ${(n.techs && n.techs.length) ? `<div style="margin-bottom:4px;font-size:0.7rem;color:#bae6fd;">Inventions: ${n.techs.join(" · ")}</div>` : ""}
           <div class="res-grid">
             ${RES_META.map(([k, lbl]) => {
               const pct = n.resources_pct[k] || 0;
@@ -628,8 +634,8 @@ function drawTown(vn, wealthLens) {
     ctx.fillStyle = "#2b1d14";
     ctx.fillRect(x + pw / 2 - 4, y + ph - 10, 8, 10);
   }
-  drawB(8, 1, 4, 3, isIslamic ? "#16a34a" : "#b91c1c", "#f1ece1", isIslamic);
-  drawB(14, 2, 3, 2, isMetal ? "#d97706" : "#0284c7", "#e5e7eb", false);
+  drawB(8, 1, 4, 3, isIslamic ? "#16a34a" : (vn.finance === "defi" ? "#9333ea" : "#b91c1c"), "#f1ece1", isIslamic);
+  drawB(14, 2, 3, 2, isMetal ? "#d97706" : (vn.money === "crypto" ? "#7e22ce" : "#0284c7"), "#e5e7eb", false);
   drawB(3, 8, 3, 2, "#dc2626", "#f5deb3", false);
   drawB(14, 8, 3, 2, "#7c3aed", "#fef3c7", false);
 

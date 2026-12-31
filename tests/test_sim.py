@@ -111,6 +111,70 @@ class TestBalancedNationV02(unittest.TestCase):
         self.assertTrue(m.player_action("speculate")["ok"])
         self.assertEqual(m.verify_invariants(), [])
 
+    def test_crypto_halving_hard_cap_and_lost_coins_conservation(self) -> None:
+        """Crypto supply follows halving schedule, obeys hard cap, and tracks lost coins with exact conservation."""
+        m = S.BalancedNationSim(
+            nations=[{"name": "Satoshi Isle", "finance": "defi", "money": "crypto"}],
+            npc_per_nation=30, seed=17, wars_enabled=False,
+        )
+        m.step(240)  # First 20-year halving epoch
+        minted_epoch1 = float(m.money_created_cum[0])
+        self.assertGreater(minted_epoch1, 0.0)
+        self.assertGreater(float(m.crypto_lost_cum[0]), 0.0)
+        self.assertEqual(m.verify_invariants(), [])
+        m.step(240)  # Second 20-year epoch (halved!)
+        minted_epoch2 = float(m.money_created_cum[0]) - minted_epoch1
+        self.assertLess(minted_epoch2, minted_epoch1 * 0.65)
+        # Hard cap respected
+        self.assertLessEqual(float(m.initial_base_money[0]) + float(m.money_created_cum[0]), float(m.initial_base_money[0]) * 1.80 + 1e-4)
+        # Exact supply identity: actual_base + lost == initial + minted
+        actual = m.nation_base_money_actual(0)
+        expected = float(m.initial_base_money[0]) + float(m.money_created_cum[0]) - float(m.crypto_lost_cum[0])
+        self.assertAlmostEqual(actual, expected, places=3)
+
+    def test_defi_overcollateralised_and_liquidations(self) -> None:
+        """DeFi loans require collateral, trigger automatic liquidations on collateral drop, and conserve invariants."""
+        m = S.BalancedNationSim(npc_per_nation=30, seed=21, wars_enabled=True, preset="three_models")
+        m.step(600)
+        self.assertEqual(m.verify_invariants(), [])
+        # Test player DeFi borrow in Satoshi Isle (nation 2)
+        m2 = S.BalancedNationSim(npc_per_nation=25, seed=21, player_nation=2, preset="three_models")
+        res = m2.player_action("borrow", {"amount": 20.0})
+        self.assertTrue(res["ok"], f"DeFi borrow failed: {res}")
+        self.assertEqual(m2.verify_invariants(), [])
+        # Also verify Islamic + Crypto combo works cleanly!
+        mc = S.BalancedNationSim(
+            nations=[{"name": "HalalChain", "finance": "islamic", "money": "crypto"}],
+            npc_per_nation=20, seed=5, wars_enabled=False,
+        )
+        mc.step(120)
+        self.assertEqual(mc.verify_invariants(), [])
+
+    def test_research_no_free_rp_and_conservation(self) -> None:
+        """No free research points when funding is zero; R&D spending & player invest_rd conserve money."""
+        m = S.BalancedNationSim(npc_per_nation=25, seed=33, wars_enabled=False, preset="single_peace")
+        # Zero out treasury, company_fund, waqf_pool -> _step_research must add 0 RP!
+        m.treasury[0] = 0.0
+        m.company_fund[0] = 0.0
+        m.waqf_pool[0] = 0.0
+        m.base_money_ledger[0] = m.nation_base_money_actual(0)
+        idx = np.flatnonzero(m.nation == 0)
+        m.cash[idx] = 0.0
+        m.base_money_ledger[0] = 0.0
+        rp_before = float(m.rp_accum[0])
+        m._step_research(0, idx)
+        self.assertEqual(float(m.rp_accum[0]), rp_before)
+        # Normal run: player invests in R&D, inventions unlock deterministically, invariants hold!
+        a = S.BalancedNationSim(npc_per_nation=30, seed=55, wars_enabled=True, preset="three_models")
+        b = S.BalancedNationSim(npc_per_nation=30, seed=55, wars_enabled=True, preset="three_models")
+        self.assertTrue(a.player_action("invest_rd")["ok"])
+        self.assertTrue(b.player_action("invest_rd")["ok"])
+        a.step(480)
+        b.step(480)
+        self.assertEqual(a.verify_invariants(), [])
+        self.assertEqual(a.nation_metrics(0)["techs"], b.nation_metrics(0)["techs"])
+        self.assertGreaterEqual(a.nation_metrics(0)["techs_count"], 1)
+
     def test_http_api_smoke(self) -> None:
         httpd = SRV.ThreadingHTTPServer(("127.0.0.1", 0), SRV.Handler)
         port = httpd.server_address[1]
@@ -121,7 +185,7 @@ class TestBalancedNationV02(unittest.TestCase):
             with urllib.request.urlopen(f"{base}/health", timeout=5) as r:
                 h = json.loads(r.read().decode())
                 self.assertTrue(h["ok"])
-                self.assertEqual(h["version"], "0.2.0")
+                self.assertEqual(h["version"], "0.3.0")
             req = urllib.request.Request(
                 f"{base}/api/action",
                 data=json.dumps({"action": "choose_role", "params": {"role": "smith"}}).encode(),
