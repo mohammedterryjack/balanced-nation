@@ -1,0 +1,26 @@
+# Balanced Nation — Lightweight ARM64 container for NVIDIA Jetson Orin Nano & AdmiralOS
+# Zero LLM/CUDA bloat: Python 3.11-slim + NumPy only (~150 MB image, <100 MB RAM)
+# Runs alongside Keep the Beacon Lit (ports 8091/8092) on its own port 8093.
+
+FROM python:3.11-slim
+
+LABEL org.opencontainers.image.source="https://github.com/mohammedterryjack/balanced-nation" \
+      org.opencontainers.image.description="Balanced Nation — Pixel-art multi-nation economic society simulator (Islamic vs. Interest-based finance) for Jetson Orin Nano" \
+      org.opencontainers.image.licenses="MIT"
+
+ENV PYTHONUNBUFFERED=1 \
+    PORT=8093
+
+RUN pip install --no-cache-dir numpy==2.2.4
+
+WORKDIR /app
+COPY app /app/app
+COPY scripts /app/scripts
+COPY PITFALLS.md /app/PITFALLS.md
+
+EXPOSE 8093
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
+  CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8093/health', timeout=4)" || exit 1
+
+CMD ["python3", "/app/app/server.py"]

@@ -1,0 +1,779 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Balanced Nation</title>
+<style>
+  :root {
+    --bg: #0f1419;
+    --panel: #18202a;
+    --panel2: #1f2a37;
+    --border: #2c3b4d;
+    --ink: #ecf2f8;
+    --muted: #8fa3b8;
+    --accent: #38bdf8;
+    --gold: #fbbf24;
+    --green: #2ecc71;
+    --red: #ef4444;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0;
+    font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    min-height: 100vh;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 14px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 1.05rem; letter-spacing: 0.2px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
+    background: var(--panel2); border: 1px solid var(--border); color: var(--ink);
+  }
+  .time-controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  button {
+    cursor: pointer; border: 1px solid var(--border); background: var(--panel2);
+    color: var(--ink); border-radius: 8px; padding: 7px 11px; font-weight: 600;
+    font-size: 0.82rem; transition: transform 0.05s, background 0.12s;
+  }
+  button:hover { background: #29384a; }
+  button:active { transform: scale(0.97); }
+  button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  button.primary:hover { background: #0369a1; }
+  button.gold { background: #b45309; border-color: #f59e0b; color: #fff; }
+  button.disabled { opacity: 0.45; }
+
+  main {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    gap: 12px;
+    padding: 12px;
+    max-width: 1440px;
+    margin: 0 auto;
+  }
+  @media (max-width: 960px) {
+    main { grid-template-columns: 1fr; padding: 8px; }
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px 12px;
+  }
+  .nation-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .ntab {
+    display: flex; align-items: center; gap: 6px; padding: 6px 10px;
+    border-radius: 8px; font-size: 0.8rem; background: var(--panel2); border: 2px solid transparent;
+  }
+  .ntab.active { border-color: var(--accent); background: #223244; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+
+  .canvas-wrap {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 20 / 14;
+    background: #1a2e1a;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 2px solid var(--border);
+  }
+  canvas#world {
+    width: 100%;
+    height: 100%;
+    display: block;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    cursor: pointer;
+  }
+  .map-badge {
+    position: absolute; top: 8px; left: 8px;
+    background: rgba(15, 20, 25, 0.82); backdrop-filter: blur(4px);
+    padding: 4px 9px; border-radius: 7px; font-size: 0.76rem; font-weight: 700;
+    border: 1px solid rgba(255,255,255,0.12); pointer-events: none;
+  }
+  .war-banner {
+    position: absolute; top: 8px; right: 8px;
+    background: rgba(220, 38, 38, 0.9); color: #fff;
+    padding: 4px 9px; border-radius: 7px; font-size: 0.76rem; font-weight: 800;
+    display: none; pointer-events: none;
+  }
+  .toast {
+    margin-top: 8px; padding: 7px 10px; border-radius: 8px; font-size: 0.82rem;
+    background: var(--panel2); border-left: 3px solid var(--accent); color: var(--ink);
+    min-height: 32px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .hud-strip {
+    display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px;
+  }
+  .stat-chip {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 8px;
+    padding: 5px 8px; font-size: 0.76rem; display: flex; flex-direction: column; min-width: 68px;
+  }
+  .stat-chip span { color: var(--muted); font-size: 0.68rem; }
+  .stat-chip b { font-size: 0.86rem; }
+
+  .actions-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+    margin-top: 8px;
+  }
+  @media (max-width: 600px) {
+    .actions-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  .act-btn {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 2px; padding: 8px 4px; font-size: 0.75rem; min-height: 52px;
+  }
+  .act-btn .ico { font-size: 1.1rem; line-height: 1; }
+
+  .right-col { display: flex; flex-direction: column; gap: 12px; }
+  .chart-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+  .chart-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+  .chart-tabs button { padding: 4px 8px; font-size: 0.74rem; }
+  .chart-tabs button.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  canvas.chart { width: 100%; height: 195px; display: block; background: #111820; border-radius: 8px; border: 1px solid var(--border); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
+  th, td { padding: 6px 6px; text-align: right; border-bottom: 1px solid var(--border); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 600; font-size: 0.72rem; }
+  .law-tag {
+    display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 0.68rem; font-weight: 700;
+  }
+  .law-islamic { background: rgba(46, 204, 113, 0.18); color: #4ade80; }
+  .law-interest { background: rgba(239, 68, 68, 0.18); color: #f87171; }
+  .law-metal { background: rgba(251, 191, 36, 0.18); color: #fbbf24; }
+  .law-fiat { background: rgba(56, 189, 248, 0.18); color: #38bdf8; }
+
+  .events-list { max-height: 110px; overflow-y: auto; font-size: 0.76rem; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+  .events-list b { color: var(--ink); }
+
+  /* Setup Modal */
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.65); z-index: 50;
+    display: none; align-items: center; justify-content: center; padding: 12px;
+  }
+  .modal-bg.open { display: flex; }
+  .modal {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    padding: 16px; width: 100%; max-width: 440px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .modal h3 { margin: 0; font-size: 1.05rem; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 0.82rem; }
+  .field select, .field input {
+    background: var(--panel2); color: var(--ink); border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 9px; font-size: 0.85rem;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span>⚖️ Balanced Nation</span>
+    <span class="pill" id="clock-pill">Year 0 · M1 / 100Y</span>
+    <span class="pill" id="pop-pill">160 NPCs</span>
+  </div>
+  <div class="time-controls">
+    <button onclick="step(1)">+1M</button>
+    <button onclick="step(12)" class="primary">+1Y</button>
+    <button onclick="step(120)">+10Y</button>
+    <button onclick="step(1200)" class="gold">⏩ 100Y</button>
+    <button onclick="runLab()">🧪 5-Seed Lab</button>
+    <button onclick="openSetup()">⚙ Setup</button>
+  </div>
+</header>
+
+<main>
+  <!-- Left Column: Pixel-Art Town & Citizen Controls -->
+  <section class="card">
+    <div class="nation-tabs" id="nation-tabs"></div>
+
+    <div class="canvas-wrap">
+      <canvas id="world" width="320" height="224"></canvas>
+      <div class="map-badge" id="map-badge">Al-Mizan</div>
+      <div class="war-banner" id="war-banner">⚔ AT WAR</div>
+    </div>
+
+    <div class="toast" id="toast">
+      <span id="toast-text">Tap the map to walk, or pick an action below.</span>
+      <span style="color:var(--muted);font-size:0.72rem;">WASD / Tap</span>
+    </div>
+
+    <div class="hud-strip" id="hud-strip"></div>
+
+    <div class="actions-grid" id="actions-grid">
+      <button class="act-btn" onclick="act('work')"><span class="ico">⚒</span><span>Work</span></button>
+      <button class="act-btn" onclick="act('buy_food')"><span class="ico">🍞</span><span>Buy Food</span></button>
+      <button class="act-btn" onclick="act('sell_tools')"><span class="ico">🔧</span><span>Sell Tool</span></button>
+      <button class="act-btn" onclick="act('deposit')"><span class="ico">🏦</span><span>Deposit</span></button>
+      <button class="act-btn" onclick="act('withdraw')"><span class="ico">💸</span><span>Withdraw</span></button>
+      <button class="act-btn" id="btn-borrow" onclick="act('borrow')"><span class="ico">🤝</span><span id="lbl-borrow">Partner</span></button>
+      <button class="act-btn" onclick="act('repay')"><span class="ico">✅</span><span>Repay</span></button>
+      <button class="act-btn" id="btn-charity" onclick="act('charity')"><span class="ico">💚</span><span id="lbl-charity">Waqf</span></button>
+      <button class="act-btn" id="btn-spec" onclick="act('speculate')"><span class="ico">🎲</span><span id="lbl-spec">Speculate</span></button>
+      <button class="act-btn" onclick="act('migrate')"><span class="ico">✈</span><span>Migrate</span></button>
+    </div>
+  </section>
+
+  <!-- Right Column: Side-by-Side Comparison, 100Y Charts, Pareto & Events -->
+  <section class="right-col">
+    <div class="card">
+      <div class="chart-header">
+        <b style="font-size:0.9rem;">Nations (Locked Laws)</b>
+        <span style="font-size:0.74rem;color:var(--muted);" id="seed-label">Seed 42</span>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Nation &amp; Laws</th>
+              <th>Gini</th>
+              <th>Real GDP</th>
+              <th>CPI</th>
+              <th>Poverty</th>
+              <th>Debt</th>
+              <th>Wars</th>
+            </tr>
+          </thead>
+          <tbody id="nations-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="chart-header">
+        <b style="font-size:0.9rem;" id="chart-title">100-Year Comparison</b>
+        <div class="chart-tabs" id="chart-tabs">
+          <button class="active" onclick="setMetric('gini', this)">Gini</button>
+          <button onclick="setMetric('gdp_real_pc', this)">Real GDP</button>
+          <button onclick="setMetric('cpi', this)">CPI</button>
+          <button onclick="setMetric('poverty_pct', this)">Poverty</button>
+          <button onclick="setMetric('total_debt', this)">Debt</button>
+          <button onclick="setMetric('pareto', this)">⭐ Pareto</button>
+        </div>
+      </div>
+      <canvas id="chart" class="chart" width="600" height="200"></canvas>
+    </div>
+
+    <div class="card" id="lab-card" style="display:none;">
+      <div class="chart-header">
+        <b style="font-size:0.9rem;">🧪 5-Seed 100-Year Experiment (Mean ± Std)</b>
+        <button onclick="document.getElementById('lab-card').style.display='none'" style="padding:2px 7px;font-size:0.72rem;">✕</button>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr><th>Nation</th><th>Gini</th><th>Real GDP</th><th>CPI</th><th>Poverty</th><th>Debt</th><th>Defaults</th></tr>
+          </thead>
+          <tbody id="lab-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <b style="font-size:0.85rem;display:block;margin-bottom:5px;">World Chronicle</b>
+      <div class="events-list" id="events-list"></div>
+    </div>
+  </section>
+</main>
+
+<!-- Setup Modal -->
+<div class="modal-bg" id="setup-modal">
+  <div class="modal">
+    <h3>⚙ New Balanced Nation Run</h3>
+    <div class="field">
+      <label>World Preset (Laws lock at start)</label>
+      <select id="in-preset">
+        <option value="four_corners">4 Nations — All 4 Law Combos (Default)</option>
+        <option value="classic_duel">2 Nations — Islamic Gold vs Interest Fiat</option>
+        <option value="islamic_peace">2 Nations — Both Islamic (Mediation Test)</option>
+        <option value="single_peace">1 Nation — Peaceful Economy Experiment</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>NPCs per Nation (40 = fast play, 250 = 1,000 total)</label>
+      <input id="in-npcs" type="number" min="10" max="500" value="40" />
+    </div>
+    <div class="field">
+      <label>Random Seed</label>
+      <input id="in-seed" type="number" value="42" />
+    </div>
+    <div class="field">
+      <label><input id="in-wars" type="checkbox" checked /> Enable Diplomacy &amp; Wars</label>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
+      <button onclick="closeSetup()">Cancel</button>
+      <button class="primary" onclick="startNew()">Start 100Y Run</button>
+    </div>
+  </div>
+</div>
+
+<script>
+let STATE = null;
+let VIEW_NATION = 0;
+let METRIC = "gini";
+let BUSY = false;
+
+const JOB_COLORS = {
+  farmer: "#4ade80",
+  miner: "#94a3b8",
+  smith: "#fb923c",
+  merchant: "#facc15",
+  banker: "#60a5fa",
+  soldier: "#f87171",
+  unemployed: "#cbd5e1",
+};
+
+async function api(url, body) {
+  const opts = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
+  const r = await fetch(url, opts);
+  return r.json();
+}
+
+async function refresh() {
+  STATE = await api("/api/state?view_nation=" + VIEW_NATION);
+  render();
+}
+
+async function step(ticks) {
+  if (BUSY) return;
+  BUSY = true;
+  try {
+    STATE = await api("/api/step", { ticks, view_nation: VIEW_NATION });
+    render();
+  } finally { BUSY = false; }
+}
+
+async function act(action, params) {
+  if (BUSY) return;
+  BUSY = true;
+  try {
+    const out = await api("/api/action", { action, params: params || {}, view_nation: VIEW_NATION });
+    STATE = out.state;
+    if (action === "migrate" && out.result.ok) VIEW_NATION = STATE.player.nation;
+    document.getElementById("toast-text").textContent = out.result.msg || "Done.";
+    render();
+  } finally { BUSY = false; }
+}
+
+async function runLab() {
+  if (BUSY) return;
+  BUSY = true;
+  document.getElementById("toast-text").textContent = "Running 5-seed 100-year headless experiment...";
+  try {
+    const res = await api("/api/experiment", { seeds: [1,2,3,4,5], npc_per_nation: 40, wars_enabled: STATE ? STATE.wars_enabled : true });
+    const tb = document.getElementById("lab-tbody");
+    tb.innerHTML = res.nations.map(n => `
+      <tr>
+        <td><b>${n.name}</b><br><span class="law-tag law-${n.finance}">${n.finance}</span> <span class="law-tag law-${n.money === 'commodity' ? 'metal' : 'fiat'}">${n.money === 'commodity' ? 'gold/silver' : 'fiat'}</span></td>
+        <td>${n.gini_mean.toFixed(3)} ±${n.gini_std.toFixed(2)}</td>
+        <td>${n.gdp_real_pc_mean.toFixed(1)}</td>
+        <td>${n.cpi_mean.toFixed(1)}x</td>
+        <td>${n.poverty_pct_mean.toFixed(0)}%</td>
+        <td>${Math.round(n.total_debt_mean)}</td>
+        <td>${n.defaults_mean.toFixed(0)}</td>
+      </tr>
+    `).join("");
+    document.getElementById("lab-card").style.display = "block";
+    document.getElementById("toast-text").textContent = "5-seed 100-year experiment complete!";
+  } finally { BUSY = false; }
+}
+
+function openSetup() { document.getElementById("setup-modal").classList.add("open"); }
+function closeSetup() { document.getElementById("setup-modal").classList.remove("open"); }
+async function startNew() {
+  closeSetup();
+  VIEW_NATION = 0;
+  STATE = await api("/api/new", {
+    preset: document.getElementById("in-preset").value,
+    npc_per_nation: Number(document.getElementById("in-npcs").value) || 40,
+    seed: Number(document.getElementById("in-seed").value) || 42,
+    wars_enabled: document.getElementById("in-wars").checked,
+  });
+  document.getElementById("toast-text").textContent = "New 100-year run started. Laws are locked!";
+  render();
+}
+
+function selectNation(idx) {
+  VIEW_NATION = idx;
+  refresh();
+}
+
+function setMetric(m, btn) {
+  METRIC = m;
+  document.querySelectorAll("#chart-tabs button").forEach(b => b.classList.remove("active"));
+  if (btn) btn.classList.add("active");
+  drawChart();
+}
+
+function render() {
+  if (!STATE) return;
+  const p = STATE.player;
+  const vn = STATE.nations[STATE.view_nation] || STATE.nations[0];
+
+  document.getElementById("clock-pill").textContent =
+    `Year ${STATE.year} · M${STATE.month} / 100Y${STATE.finished ? " (Done)" : ""}`;
+  document.getElementById("pop-pill").textContent = `${STATE.n_agents} NPCs`;
+  document.getElementById("seed-label").textContent = `Seed ${STATE.seed} · ${STATE.wars_enabled ? "Wars ON" : "Peace Mode"}`;
+
+  // Nation tabs
+  const tabs = document.getElementById("nation-tabs");
+  tabs.innerHTML = STATE.nations.map(n => `
+    <button class="ntab ${n.id === STATE.view_nation ? "active" : ""}" onclick="selectNation(${n.id})">
+      <span class="dot" style="background:${n.color}"></span>
+      <span>${n.name}${n.id === p.nation ? " ★" : ""}</span>
+    </button>
+  `).join("");
+
+  // Map badge & war banner
+  document.getElementById("map-badge").textContent =
+    `${vn.name} · ${vn.finance === "islamic" ? "🕌 Islamic" : "🏦 Interest"} · ${vn.money === "commodity" ? "🪙 Gold/Silver" : "💵 Fiat"}`;
+  const wb = document.getElementById("war-banner");
+  if (vn.enemies && vn.enemies.length > 0) {
+    wb.style.display = "block";
+    wb.textContent = "⚔ AT WAR: " + vn.enemies.join(", ");
+  } else {
+    wb.style.display = "none";
+  }
+
+  // Player HUD
+  document.getElementById("hud-strip").innerHTML = [
+    ["Citizen", `${p.nation_name} (Gen ${p.generation})`],
+    ["Age", `${p.age}y · ${p.job}`],
+    ["Cash", `${p.cash.toFixed(0)}`],
+    ["Bank", `${p.deposits.toFixed(0)}`],
+    [p.finance === "islamic" ? "Equity" : "Debt", `${(p.finance === "islamic" ? p.equity : p.debt).toFixed(0)}`],
+    ["Food", `${p.food.toFixed(1)}`],
+    ["Trust", `${(p.trust * 100).toFixed(0)}%`],
+  ].map(([k, v]) => `<div class="stat-chip"><span>${k}</span><b>${v}</b></div>`).join("");
+
+  // Law-aware action labels
+  document.getElementById("lbl-borrow").textContent = p.finance === "islamic" ? "Musharakah" : "Loan";
+  document.getElementById("lbl-charity").textContent = p.finance === "islamic" ? "Waqf" : "Charity";
+  const specBtn = document.getElementById("btn-spec");
+  if (p.finance === "islamic") {
+    specBtn.classList.add("disabled");
+    document.getElementById("lbl-spec").textContent = "Banned";
+  } else {
+    specBtn.classList.remove("disabled");
+    document.getElementById("lbl-spec").textContent = "Speculate";
+  }
+
+  // Nations comparison table
+  document.getElementById("nations-tbody").innerHTML = STATE.nations.map(n => `
+    <tr style="cursor:pointer" onclick="selectNation(${n.id})">
+      <td>
+        <span class="dot" style="background:${n.color};margin-right:4px"></span><b>${n.name}</b><br>
+        <span class="law-tag law-${n.finance}">${n.finance}</span>
+        <span class="law-tag law-${n.money === "commodity" ? "metal" : "fiat"}">${n.money === "commodity" ? "gold/silver" : "fiat"}</span>
+      </td>
+      <td>${n.gini.toFixed(3)}</td>
+      <td>${n.gdp_real_pc.toFixed(1)}</td>
+      <td>${n.cpi.toFixed(2)}x</td>
+      <td>${n.poverty_pct.toFixed(0)}%</td>
+      <td>${Math.round(n.total_debt)}</td>
+      <td>${n.wars_fought}</td>
+    </tr>
+  `).join("");
+
+  // Events
+  const ev = document.getElementById("events-list");
+  ev.innerHTML = (STATE.events.length ? STATE.events.slice().reverse() : [{year:0, text:"Simulation ready. Advance time or take citizen actions!"}])
+    .map(e => `<div><b>Y${e.year}:</b> ${e.text}</div>`).join("");
+
+  drawWorld(vn);
+  drawChart();
+}
+
+/* ================================================================
+   Original Pokémon-style Top-Down Pixel Art Renderer (16x16 tiles)
+   ================================================================ */
+function drawWorld(vn) {
+  const c = document.getElementById("world");
+  const ctx = c.getContext("2d");
+  const T = 16; // 20x14 tiles -> 320x224 crisp pixel canvas
+  const isIslamic = vn.finance === "islamic";
+  const isMetal = vn.money === "commodity";
+
+  // 1. Grass & subtle pixel flower/tuft pattern
+  for (let ty = 0; ty < 14; ty++) {
+    for (let tx = 0; tx < 20; tx++) {
+      const shade = ((tx + ty) % 2 === 0) ? "#4a8b48" : "#448242";
+      ctx.fillStyle = shade;
+      ctx.fillRect(tx * T, ty * T, T, T);
+      if ((tx * 7 + ty * 13) % 11 === 0) {
+        ctx.fillStyle = "#5ea355";
+        ctx.fillRect(tx * T + 3, ty * T + 5, 2, 2);
+        ctx.fillRect(tx * T + 10, ty * T + 11, 2, 2);
+      }
+      if ((tx * 5 + ty * 9) % 17 === 0) {
+        ctx.fillStyle = "#fde047";
+        ctx.fillRect(tx * T + 7, ty * T + 8, 2, 2);
+      }
+    }
+  }
+
+  // 2. River along bottom-right with wooden bridge
+  for (let tx = 0; tx < 20; tx++) {
+    const ry = 12;
+    ctx.fillStyle = "#2b7ec4";
+    ctx.fillRect(tx * T, ry * T, T, T * 2);
+    ctx.fillStyle = "#58a6e8";
+    ctx.fillRect(tx * T + ((STATE.tick + tx * 3) % 10), ry * T + 4, 5, 2);
+    ctx.fillRect(tx * T + ((STATE.tick + tx * 5) % 10), ry * T + 16, 4, 2);
+  }
+  // Wooden bridge at tx=9..10
+  ctx.fillStyle = "#925c31";
+  ctx.fillRect(9 * T, 12 * T, 2 * T, 2 * T);
+  ctx.fillStyle = "#6e4220";
+  for (let y = 12 * T; y < 14 * T; y += 4) ctx.fillRect(9 * T, y, 2 * T, 1);
+
+  // 3. Cobblestone town roads (crossroad + plaza)
+  ctx.fillStyle = "#c9b38c";
+  ctx.fillRect(9 * T, 2 * T, 2 * T, 10 * T);
+  ctx.fillRect(2 * T, 6 * T, 16 * T, 2 * T);
+  ctx.fillRect(8 * T, 5 * T, 4 * T, 4 * T); // Plaza
+  ctx.fillStyle = "#b59d74";
+  for (let i = 0; i < 40; i++) {
+    ctx.fillRect(9 * T + (i * 7) % 28, 2 * T + (i * 11) % 150, 3, 2);
+    ctx.fillRect(2 * T + (i * 13) % 248, 6 * T + (i * 5) % 26, 3, 2);
+  }
+
+  // 4. Farm plots (left)
+  for (let fy = 2; fy <= 4; fy++) {
+    for (let fx = 1; fx <= 4; fx++) {
+      ctx.fillStyle = "#855e36";
+      ctx.fillRect(fx * T + 1, fy * T + 1, T - 2, T - 2);
+      ctx.fillStyle = "#eab308";
+      ctx.fillRect(fx * T + 3, fy * T + 3, 3, 10);
+      ctx.fillRect(fx * T + 9, fy * T + 3, 3, 10);
+    }
+  }
+
+  // 5. Landmark Buildings (pixel-art houses, market, civic hall)
+  function drawBuilding(tx, ty, w, h, roofCol, wallCol, dome) {
+    const x = tx * T, y = ty * T, pw = w * T, ph = h * T;
+    // Shadow
+    ctx.fillStyle = "rgba(0,0,0,0.25)";
+    ctx.fillRect(x + 2, y + ph - 3, pw, 5);
+    // Wall
+    ctx.fillStyle = wallCol;
+    ctx.fillRect(x + 2, y + 12, pw - 4, ph - 12);
+    // Roof
+    ctx.fillStyle = roofCol;
+    if (dome) {
+      ctx.fillRect(x + 4, y + 6, pw - 8, 8);
+      ctx.fillRect(x + 8, y + 2, pw - 16, 5);
+      ctx.fillStyle = "#fbbf24";
+      ctx.fillRect(x + pw / 2 - 1, y, 2, 3);
+    } else {
+      ctx.fillRect(x, y + 4, pw, 10);
+      ctx.fillRect(x + 4, y + 1, pw - 8, 4);
+    }
+    // Door & windows
+    ctx.fillStyle = "#3b2314";
+    ctx.fillRect(x + pw / 2 - 4, y + ph - 10, 8, 10);
+    ctx.fillStyle = "#bae6fd";
+    ctx.fillRect(x + 5, y + 16, 5, 5);
+    ctx.fillRect(x + pw - 10, y + 16, 5, 5);
+  }
+
+  // Civic Hall (top-center): Mosque/Waqf Dome for Islamic, Classical Bank for Interest
+  drawBuilding(8, 1, 4, 3, isIslamic ? "#16a34a" : "#b91c1c", "#f1ece1", isIslamic);
+  // Mint / Central Bank (top-right)
+  drawBuilding(14, 2, 3, 2, isMetal ? "#d97706" : "#0284c7", "#e5e7eb", false);
+  // Market Stalls (bottom-left)
+  drawBuilding(3, 8, 3, 2, "#dc2626", "#f5deb3", false);
+  // Citizen Homes (bottom-right)
+  drawBuilding(14, 8, 3, 2, "#7c3aed", "#fef3c7", false);
+
+  // 6. Pixel Trees around perimeter
+  const trees = [[0,0],[1,0],[6,1],[13,0],[18,1],[19,4],[0,9],[1,10],[18,9],[19,10]];
+  for (const [tx, ty] of trees) {
+    const x = tx * T, y = ty * T;
+    ctx.fillStyle = "#5c3a21";
+    ctx.fillRect(x + 6, y + 10, 4, 6);
+    ctx.fillStyle = "#166534";
+    ctx.fillRect(x + 2, y + 3, 12, 9);
+    ctx.fillStyle = "#22c55e";
+    ctx.fillRect(x + 4, y + 1, 8, 6);
+  }
+
+  // 7. Draw 40 LOD Pixel-Art Citizens (sorted by Y for proper top-down depth!)
+  const npcs = (STATE.npcs || []).slice().sort((a, b) => a.y - b.y);
+  for (const npc of npcs) {
+    const px = Math.round(npc.x * T);
+    const py = Math.round(npc.y * T);
+    // Shadow
+    ctx.fillStyle = "rgba(0,0,0,0.35)";
+    ctx.fillRect(px - 3, py + 4, 7, 2);
+    // Tunic / body
+    ctx.fillStyle = npc.is_player ? "#38bdf8" : (JOB_COLORS[npc.job] || "#e2e8f0");
+    ctx.fillRect(px - 3, py - 2, 7, 6);
+    // Head
+    ctx.fillStyle = "#f6cfa6";
+    ctx.fillRect(px - 2, py - 7, 5, 5);
+    // Hair / Hat (Gold crown/headband for Player!)
+    ctx.fillStyle = npc.is_player ? "#fbbf24" : "#1e293b";
+    ctx.fillRect(px - 3, py - 9, 7, 2);
+    if (npc.is_player) {
+      // Glowing player ring
+      ctx.strokeStyle = "#fde047";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(px - 5.5, py - 10.5, 12, 17);
+    }
+  }
+}
+
+/* ================================================================
+   100-Year Multi-Line Chart & End-of-Run Pareto Scatter
+   ================================================================ */
+function drawChart() {
+  const c = document.getElementById("chart");
+  const ctx = c.getContext("2d");
+  const W = c.width, H = c.height;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#111820";
+  ctx.fillRect(0, 0, W, H);
+
+  const pad = { l: 46, r: 16, t: 18, b: 26 };
+  const pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
+
+  // Grid lines
+  ctx.strokeStyle = "#22303f";
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const y = pad.t + (ph * i) / 4;
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(W - pad.r, y); ctx.stroke();
+  }
+
+  if (METRIC === "pareto") {
+    document.getElementById("chart-title").textContent = "⭐ Citizen Pareto (Wealth vs Community)";
+    const pts = STATE.pareto || [];
+    if (!pts.length) {
+      ctx.fillStyle = "#8fa3b8";
+      ctx.font = "12px sans-serif";
+      ctx.fillText("Advance at least 1 year to view Citizen Pareto plot.", pad.l + 20, H / 2);
+      return;
+    }
+    const maxW = Math.max(10, ...pts.map(p => p.wealth));
+    const maxC = Math.max(30, ...pts.map(p => p.community));
+
+    // Compute Pareto frontier
+    const sorted = pts.slice().sort((a, b) => b.wealth - a.wealth);
+    const frontier = [];
+    let bestC = -1;
+    for (const pt of sorted) {
+      if (pt.community > bestC) { frontier.push(pt); bestC = pt.community; }
+    }
+    if (frontier.length > 1) {
+      ctx.strokeStyle = "rgba(251, 191, 36, 0.7)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      frontier.forEach((pt, idx) => {
+        const x = pad.l + (pt.wealth / maxW) * pw;
+        const y = pad.t + ph - (pt.community / maxC) * ph;
+        if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    }
+    for (const pt of pts) {
+      const x = pad.l + (pt.wealth / maxW) * pw;
+      const y = pad.t + ph - (pt.community / maxC) * ph;
+      ctx.fillStyle = pt.is_player ? "#fde047" : pt.color;
+      ctx.beginPath();
+      ctx.arc(x, y, pt.is_player ? 5.5 : 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      if (pt.is_player) {
+        ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.stroke();
+      }
+    }
+    ctx.fillStyle = "#8fa3b8"; ctx.font = "11px sans-serif";
+    ctx.fillText("Net Wealth →", W - 85, H - 7);
+    ctx.fillText("Community ↑", 4, 14);
+    return;
+  }
+
+  const labels = {
+    gini: "Gini Inequality (0 = equal, 1 = unequal)",
+    gdp_real_pc: "Real GDP per Capita",
+    cpi: "Consumer Price Index (Inflation)",
+    poverty_pct: "Poverty Rate (%)",
+    total_debt: "Total National + Citizen Debt",
+  };
+  document.getElementById("chart-title").textContent = labels[METRIC] || "100-Year Comparison";
+
+  const hist = STATE.history || [];
+  if (hist.length < 2) {
+    ctx.fillStyle = "#8fa3b8"; ctx.font = "12px sans-serif";
+    ctx.fillText("Click +1Y or +10Y to plot the 100-year trajectories.", pad.l + 14, H / 2);
+    return;
+  }
+
+  let maxV = 0.01;
+  for (const h of hist) {
+    for (const n of h.nations) maxV = Math.max(maxV, Number(n[METRIC] || 0));
+  }
+  maxV *= 1.08;
+
+  // Y-axis labels
+  ctx.fillStyle = "#8fa3b8"; ctx.font = "10px sans-serif";
+  for (let i = 0; i <= 4; i++) {
+    const val = maxV * (1 - i / 4);
+    ctx.fillText(val >= 100 ? Math.round(val) : val.toFixed(2), 4, pad.t + (ph * i) / 4 + 3);
+  }
+  ctx.fillText("Y0", pad.l, H - 7);
+  ctx.fillText("Y" + hist[hist.length - 1].year, W - pad.r - 24, H - 7);
+
+  // Draw one line per nation
+  STATE.nations.forEach((nation, ni) => {
+    ctx.strokeStyle = nation.color;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    hist.forEach((h, hi) => {
+      const x = pad.l + (hi / Math.max(1, hist.length - 1)) * pw;
+      const y = pad.t + ph - ((Number(h.nations[ni][METRIC] || 0)) / maxV) * ph;
+      if (hi === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  });
+}
+
+// Click/tap on pixel canvas to walk citizen
+document.getElementById("world").addEventListener("click", (e) => {
+  const rect = e.target.getBoundingClientRect();
+  const tx = ((e.clientX - rect.left) / rect.width) * 20;
+  const ty = ((e.clientY - rect.top) / rect.height) * 14;
+  act("walk", { x: tx, y: ty });
+});
+
+// Keyboard WASD / Arrows to walk
+window.addEventListener("keydown", (e) => {
+  if (!STATE || document.getElementById("setup-modal").classList.contains("open")) return;
+  const p = STATE.player;
+  const d = { ArrowUp:[0,-1], w:[0,-1], ArrowDown:[0,1], s:[0,1], ArrowLeft:[-1,0], a:[-1,0], ArrowRight:[1,0], d:[1,0] }[e.key];
+  if (d) {
+    e.preventDefault();
+    act("walk", { x: p.x + d[0], y: p.y + d[1] });
+  }
+});
+
+refresh();
+</script>
+</body>
+</html>
