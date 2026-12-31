@@ -185,7 +185,7 @@ class TestBalancedNationV02(unittest.TestCase):
             with urllib.request.urlopen(f"{base}/health", timeout=5) as r:
                 h = json.loads(r.read().decode())
                 self.assertTrue(h["ok"])
-                self.assertEqual(h["version"], "0.3.0")
+                self.assertEqual(h["version"], "0.4.0")
             req = urllib.request.Request(
                 f"{base}/api/action",
                 data=json.dumps({"action": "choose_role", "params": {"role": "smith"}}).encode(),
@@ -200,6 +200,24 @@ class TestBalancedNationV02(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+
+    def test_interaction_presets_autarky_and_no_alliances(self) -> None:
+        w_aut = S.BalancedNationSim(preset="three_models", npc_per_nation=30, seed=77, interaction="autarky")
+        w_aut.step(360)
+        self.assertEqual(w_aut.verify_invariants(), [])
+        self.assertEqual(float(np.sum(w_aut.trade_vol_cum)), 0.0)
+        self.assertFalse(bool(np.any(w_aut.trade_pact)))
+        w_noa = S.BalancedNationSim(preset="three_models", npc_per_nation=30, seed=77, interaction="no_alliances")
+        w_noa.step(360)
+        self.assertEqual(w_noa.verify_invariants(), [])
+        self.assertFalse(bool(np.any(w_noa.trade_pact)))
+        self.assertFalse(bool(np.any(w_noa.defence_pact)))
+        w_iso = S.BalancedNationSim(preset="three_models", npc_per_nation=30, seed=77, interaction="isolated")
+        w_iso.step(360)
+        self.assertEqual(w_iso.verify_invariants(), [])
+        self.assertEqual(float(np.sum(w_iso.trade_vol_cum)), 0.0)
+        self.assertFalse(bool(np.any(w_iso.trade_pact)))
+        self.assertFalse(bool(np.any(w_iso.defence_pact)))
 
 if __name__ == "__main__":
     unittest.main()

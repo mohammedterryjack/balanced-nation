@@ -62,19 +62,37 @@ ROLE_NAMES = [
 
 # --- 10 Iconic Inventions (3 Tiers, tied to goods, resources, trade & war) ---
 TECHS = [
-    {"id": "crop_rotation", "name": "Crop Rotation", "icon": "🌾", "tier": 1, "cost": 45.0, "desc": "+25% farmland regrowth"},
-    {"id": "iron_plough",   "name": "Iron Plough",   "icon": "🪓", "tier": 1, "cost": 50.0, "desc": "+18% grain & cloth yield"},
-    {"id": "water_mill",    "name": "Water Mill",    "icon": "💧", "tier": 1, "cost": 55.0, "desc": "+20% wood & tools output"},
-    {"id": "shipbuilding",  "name": "Shipbuilding",  "icon": "⚓", "tier": 1, "cost": 60.0, "desc": "-40% shipping cost"},
-    {"id": "mining_pumps",  "name": "Mining Pumps",  "icon": "⛏", "tier": 2, "cost": 85.0, "desc": "+25% mine & quarry yield"},
-    {"id": "mech_loom",     "name": "Mech. Loom",    "icon": "🧵", "tier": 2, "cost": 90.0, "desc": "+25% cloth output"},
-    {"id": "printing_press","name": "Printing Press","icon": "📜", "tier": 2, "cost": 95.0, "desc": "+40% research speed"},
-    {"id": "ledgers",       "name": "Ledgers",       "icon": "📒", "tier": 2, "cost": 100.0, "desc": "+12% trade efficiency"},
-    {"id": "steel",         "name": "Bessemer Steel","icon": "⚙", "tier": 3, "cost": 140.0, "desc": "+25% tools, +20% war"},
-    {"id": "artillery",     "name": "Artillery",     "icon": "🛡", "tier": 3, "cost": 150.0, "desc": "+30% military strength"},
+    # Tier 1: Early Agrarian & Craft
+    {"id": "crop_rotation",  "name": "Crop Rotation",   "icon": "🌾", "tier": 1, "cost": 95.0,   "prereq": None,             "desc": "+25% farmland regrowth"},
+    {"id": "iron_plough",    "name": "Iron Plough",     "icon": "🪓", "tier": 1, "cost": 110.0,  "prereq": None,             "desc": "+18% grain & cloth yield"},
+    {"id": "water_mill",     "name": "Water Mill",      "icon": "💧", "tier": 1, "cost": 120.0,  "prereq": None,             "desc": "+20% wood & tools output"},
+    {"id": "shipbuilding",   "name": "Shipbuilding",    "icon": "⚓", "tier": 1, "cost": 130.0,  "prereq": None,             "desc": "-40% shipping cost"},
+    # Tier 2: Guild & Commercial
+    {"id": "mining_pumps",   "name": "Mining Pumps",    "icon": "⛏", "tier": 2, "cost": 230.0,  "prereq": "water_mill",     "desc": "+25% mine & quarry yield"},
+    {"id": "mech_loom",      "name": "Mech. Loom",      "icon": "🧵", "tier": 2, "cost": 250.0,  "prereq": "iron_plough",    "desc": "+25% cloth output"},
+    {"id": "printing_press", "name": "Printing Press",  "icon": "📜", "tier": 2, "cost": 280.0,  "prereq": "water_mill",     "desc": "+30% research speed"},
+    {"id": "ledgers",        "name": "Ledgers",         "icon": "📒", "tier": 2, "cost": 300.0,  "prereq": "shipbuilding",   "desc": "+12% trade efficiency"},
+    # Tier 3: Industrial
+    {"id": "steel",          "name": "Bessemer Steel",  "icon": "⚙", "tier": 3, "cost": 520.0,  "prereq": "mining_pumps",   "desc": "+25% tools, +20% war"},
+    {"id": "artillery",      "name": "Artillery",       "icon": "🛡", "tier": 3, "cost": 560.0,  "prereq": "steel",          "desc": "+30% military strength"},
+    {"id": "steam_engine",   "name": "Steam Engine",    "icon": "🚂", "tier": 3, "cost": 620.0,  "prereq": "mining_pumps",   "desc": "+18% all extraction & craft"},
+    {"id": "telegraph",      "name": "Telegraph",       "icon": "📡", "tier": 3, "cost": 660.0,  "prereq": "printing_press", "desc": "+20% research & trade speed"},
+    # Tier 4: Modern Frontier
+    {"id": "fertiliser",     "name": "Haber Fertiliser","icon": "🧪", "tier": 4, "cost": 1050.0, "prereq": "steam_engine",   "desc": "+28% grain yield & soil"},
+    {"id": "electrification","name": "Electrification", "icon": "⚡", "tier": 4, "cost": 1200.0, "prereq": "steam_engine",   "desc": "+20% all output"},
+    {"id": "railways",       "name": "Railways",        "icon": "🛤", "tier": 4, "cost": 1350.0, "prereq": "steel",          "desc": "-35% trade friction, +12% output"},
+    {"id": "computing",      "name": "Computing",       "icon": "🖥", "tier": 4, "cost": 1500.0, "prereq": "telegraph",      "desc": "+30% research & efficiency"},
 ]
 TECH_IDX = {t["id"]: i for i, t in enumerate(TECHS)}
 NUM_TECHS = len(TECHS)
+
+INTERACTION_PRESETS = {
+    "open":          {"label": "Full Trade + Alliances", "trade_mode": "open",    "alliances_enabled": True},
+    "limited_trade": {"label": "Limited Trade",          "trade_mode": "limited", "alliances_enabled": True},
+    "autarky":       {"label": "Autarky (No Trade)",     "trade_mode": "autarky", "alliances_enabled": True},
+    "no_alliances":  {"label": "No Alliances",           "trade_mode": "open",    "alliances_enabled": False},
+    "isolated":      {"label": "Isolated",               "trade_mode": "autarky", "alliances_enabled": False},
+}
 
 # --- Finite Resource Stocks per Nation (6 stocks) ---
 RES_FARMLAND = 0   # Renewable (soil fertility / carrying capacity)
@@ -92,11 +110,11 @@ RESOURCE_RENEWABLE = [True, True, False, False, True, False]
 # Equal-total-value regional endowment archetypes (sum of weights = 5.0 across the 5 main resources; gold=1.0 equal)
 # Shuffled per seed across nations so geography is never confounded with Finance Law!
 ENDOWMENT_ARCHETYPES = [
-    ("Breadbasket", np.array([1.70, 0.90, 0.70, 0.70, 1.00, 1.00])),
-    ("Timber & Spice", np.array([0.90, 1.65, 0.65, 0.65, 1.15, 1.00])),
-    ("Iron Highlands", np.array([0.75, 0.80, 1.45, 1.50, 0.50, 1.00])),
-    ("Trade Oasis", np.array([1.00, 0.95, 0.95, 0.90, 1.20, 1.00])),
-    ("Stone Frontier", np.array([0.85, 1.10, 1.55, 0.95, 0.55, 1.00])),
+    ("Breadbasket",    np.array([1.32, 0.95, 0.90, 0.88, 0.95, 1.00])),
+    ("Timber & Spice", np.array([0.95, 1.30, 0.85, 0.85, 1.05, 1.00])),
+    ("Iron Highlands", np.array([0.90, 0.90, 1.18, 1.22, 0.80, 1.00])),
+    ("Trade Oasis",    np.array([1.00, 0.98, 0.96, 0.96, 1.10, 1.00])),
+    ("Stone Frontier", np.array([0.92, 1.02, 1.24, 1.00, 0.82, 1.00])),
 ]
 
 DEFAULT_PRESETS = {
@@ -183,6 +201,9 @@ class BalancedNationSim:
         wars_enabled: bool = True,
         player_nation: int = 0,
         preset: str = "three_models",
+        interaction: str = "open",
+        trade_mode: Optional[str] = None,
+        alliances_enabled: Optional[bool] = None,
     ) -> None:
         raw_nations = DEFAULT_PRESETS.get(preset, DEFAULT_PRESETS["four_corners"]) if nations is None else nations
         if not (1 <= len(raw_nations) <= 5):
@@ -204,6 +225,10 @@ class BalancedNationSim:
         self.npc_per_nation = int(npc_per_nation)
         self.seed = int(seed)
         self.wars_enabled = bool(wars_enabled) and self.num_nations > 1
+        ip = INTERACTION_PRESETS.get(interaction, INTERACTION_PRESETS["open"])
+        self.interaction = interaction if interaction in INTERACTION_PRESETS else "open"
+        self.trade_mode = trade_mode if trade_mode in ("open", "limited", "autarky") else ip["trade_mode"]
+        self.alliances_enabled = bool(ip["alliances_enabled"] if alliances_enabled is None else alliances_enabled)
         self.rng = np.random.default_rng(self.seed)
         self.tick = 0
         self.total_ticks = TOTAL_TICKS
@@ -322,6 +347,9 @@ class BalancedNationSim:
         self.gdp_month = np.zeros(N, dtype=np.float64)
         self.gdp_year_acc = np.zeros(N, dtype=np.float64)
         self.gdp_last_year = np.zeros(N, dtype=np.float64)
+        self.real_gdp_month = np.zeros(N, dtype=np.float64)
+        self.real_gdp_year_acc = np.zeros(N, dtype=np.float64)
+        self.real_gdp_last_year = np.zeros(N, dtype=np.float64)
         self.gdp_real_ema = np.zeros(N, dtype=np.float64)
         self.trade_vol_cum = np.zeros(N, dtype=np.float64)
         self.defaults_cum = np.zeros(N, dtype=np.int32)
@@ -806,19 +834,37 @@ class BalancedNationSim:
             t_mill = 1.20 if self.tech_unlocked[n, TECH_IDX["water_mill"]] else 1.0
             t_pump = 1.25 if self.tech_unlocked[n, TECH_IDX["mining_pumps"]] else 1.0
             t_loom = 1.25 if self.tech_unlocked[n, TECH_IDX["mech_loom"]] else 1.0
-            farm_ext = _extract_group(ROLE_FARMER, RES_FARMLAND, G_GRAIN, 2.85 * t_plough, shock_harvest)
-            wood_ext = _extract_group(ROLE_WOODCUTTER, RES_FOREST, G_WOOD, 2.30 * t_mill, 1.0)
-            _extract_group(ROLE_QUARRYMAN, RES_QUARRY, G_STONE, 1.80 * t_pump, 1.0)
-            _extract_group(ROLE_MINER, RES_IRON, G_IRON, 1.70 * t_pump, 1.0)
-            weave_ext = _extract_group(ROLE_WEAVER, RES_FARMLAND, G_CLOTH, 1.45 * t_plough * t_loom, shock_harvest)
-            spice_ext = _extract_group(ROLE_MERCHANT, RES_SPICE, G_SPICES, 0.75, shock_harvest)
+            t_steam = 1.18 if self.tech_unlocked[n, TECH_IDX["steam_engine"]] else 1.0
+            t_fert = 1.28 if self.tech_unlocked[n, TECH_IDX["fertiliser"]] else 1.0
+            t_elec = 1.20 if self.tech_unlocked[n, TECH_IDX["electrification"]] else 1.0
+            t_rail = 1.12 if self.tech_unlocked[n, TECH_IDX["railways"]] else 1.0
+            t_all = t_steam * t_elec * t_rail
+
+            farm_ext = _extract_group(ROLE_FARMER, RES_FARMLAND, G_GRAIN, 2.85 * t_plough * t_fert * t_all, shock_harvest)
+            wood_ext = _extract_group(ROLE_WOODCUTTER, RES_FOREST, G_WOOD, 2.30 * t_mill * t_all, 1.0)
+            stone_ext = _extract_group(ROLE_QUARRYMAN, RES_QUARRY, G_STONE, 1.80 * t_pump * t_all, 1.0)
+            iron_ext = _extract_group(ROLE_MINER, RES_IRON, G_IRON, 1.70 * t_pump * t_all, 1.0)
+            weave_ext = _extract_group(ROLE_WEAVER, RES_FARMLAND, G_CLOTH, 1.45 * t_plough * t_loom * t_all, shock_harvest)
+            spice_ext = _extract_group(ROLE_MERCHANT, RES_SPICE, G_SPICES, 0.75 * t_all, shock_harvest)
+
+            # Constant-price Real GDP: production value added at BASE_PRICES (neutral national accounts!)
+            self.real_gdp_month[n] = (
+                farm_ext * float(BASE_PRICES[G_GRAIN])
+                + wood_ext * float(BASE_PRICES[G_WOOD])
+                + stone_ext * float(BASE_PRICES[G_STONE])
+                + iron_ext * float(BASE_PRICES[G_IRON])
+                + weave_ext * float(BASE_PRICES[G_CLOTH])
+                + spice_ext * float(BASE_PRICES[G_SPICES])
+            )
 
             # Subsistence foraging floor for unemployed (prevents starvation extinction)
             unemp_m = (roles == ROLE_UNEMPLOYED)
             if np.any(unemp_m):
+                forage = 0.55 * int(np.sum(unemp_m))
                 self.inv[idx[unemp_m], G_GRAIN] += 0.55
+                self.real_gdp_month[n] += forage * float(BASE_PRICES[G_GRAIN])
 
-            # --- Crafting Recipe: Smiths turn 1 Iron + 1 Wood -> 2.0 Tools ---
+            # --- Crafting Recipe: Smiths turn 1 Iron + 1 Wood -> 2.1 Tools ---
             smith_m = (roles == ROLE_SMITH)
             if np.any(smith_m):
                 s_idx = idx[smith_m]
@@ -827,7 +873,9 @@ class BalancedNationSim:
                 self.inv[s_idx, G_IRON] -= batches
                 self.inv[s_idx, G_WOOD] -= batches
                 t_steel = 1.25 if self.tech_unlocked[n, TECH_IDX["steel"]] else 1.0
-                self.inv[s_idx, G_TOOLS] += batches * 2.1 * t_mill * t_steel
+                tools_made = batches * 2.1 * t_mill * t_steel * t_all
+                self.inv[s_idx, G_TOOLS] += tools_made
+                self.real_gdp_month[n] += max(0.0, float(np.sum(tools_made)) * float(BASE_PRICES[G_TOOLS]) - float(np.sum(batches)) * (float(BASE_PRICES[G_IRON]) + float(BASE_PRICES[G_WOOD])))
 
             # --- Algorithmic Crypto Block Rewards (Halving every 20Y, Hard Cap, Energy Cost & Lost Coins!) ---
             miner_m = (roles == ROLE_MINER)
@@ -971,6 +1019,7 @@ class BalancedNationSim:
                         self.cash[idx] += sell_s * tot_pc
                         self.deposits[idx] += sell_s * tot_pd
                         self.gdp_month[n] += act_tot * pg
+                        self.real_gdp_month[n] += act_tot * float(BASE_PRICES[g]) * 0.15
 
             # --- Consumption, Upkeep & Spoilage (sinks for all 7 goods!) ---
             fed = self.inv[idx, G_GRAIN] >= 0.85
@@ -1056,6 +1105,7 @@ class BalancedNationSim:
 
             # Update GDP & CPI (weighted basket of all 7 goods)
             self.gdp_year_acc[n] += self.gdp_month[n]
+            self.real_gdp_year_acc[n] += self.real_gdp_month[n]
             basket_w = np.array([0.35, 0.12, 0.08, 0.10, 0.12, 0.15, 0.08], dtype=np.float64)
             self.cpi[n] = float(np.sum(basket_w * (self.prices[n] / BASE_PRICES)))
 
@@ -1344,17 +1394,32 @@ class BalancedNationSim:
         pf = float(self.prices[n, G_GRAIN])
         scholars = idx[self.job[idx] == ROLE_SCHOLAR]
 
-        # 1. Private citizens/merchants pool capital into the nation's R&D Company (law-aligned channel, zero-sum!)
-        investors = idx[(idx != self.player_idx) & ((self.job[idx] == ROLE_MERCHANT) | (self.cash[idx] > pf * 18.0)) & (self.cash[idx] > pf * 8.0)]
+        # 1. Private citizens/merchants pool SURPLUS liquid capital (cash or bank deposits) into R&D Company (zero-sum!)
+        cpi_now = max(float(self.cpi[n]), 0.5)
+        surplus_floor = float(BASE_PRICES[G_GRAIN]) * cpi_now * 10.0
+        liq_now = self.cash[idx] + self.deposits[idx]
+        investors = idx[(idx != self.player_idx) & ((self.job[idx] == ROLE_MERCHANT) | (liq_now > surplus_floor * 1.3)) & (liq_now > surplus_floor)]
         if investors.size > 0 and self.tick % 3 == 0:
-            contrib = np.minimum(self.cash[investors] * 0.025, pf * 1.5)
+            des_c = np.minimum((self.cash[investors] + self.deposits[investors] - surplus_floor) * 0.035, pf * 1.8)
+            from_c = np.minimum(self.cash[investors], des_c)
+            rem = des_c - from_c
+            from_d = np.minimum(self.deposits[investors], rem)
+            tot_d = float(np.sum(from_d))
+            if tot_d > EPS and self.bank_reserves[n] > 0.0:
+                sc = min(1.0, (self.bank_reserves[n] * 0.25) / tot_d)
+                from_d *= sc
+                self.deposits[investors] -= from_d
+                self.bank_reserves[n] -= float(np.sum(from_d))
+            else:
+                from_d = np.zeros_like(rem)
+            contrib = from_c + from_d
             tot_c = float(np.sum(contrib))
             if tot_c > EPS:
-                self.cash[investors] -= contrib
+                self.cash[investors] -= from_c
                 self.company_fund[n] += tot_c
                 self.company_shares[investors] += contrib
 
-        # 2. Active patent royalties (private shareholders earn modest 2% dividend from treasury/market during 15Y patent)
+        # 2. Active patent royalties (private shareholders earn modest dividend during 15Y patent)
         active_patents = int(np.sum(self.patent_ticks[n] > 0))
         if active_patents > 0:
             self.patent_ticks[n] = np.maximum(0, self.patent_ticks[n] - 1)
@@ -1365,17 +1430,23 @@ class BalancedNationSim:
                     self.treasury[n] -= royalty
                     self.cash[idx] += (self.company_shares[idx] / tot_sh) * royalty
 
-        # If all 10 techs are already discovered, no need to spend further
-        locked = np.flatnonzero(~self.tech_unlocked[n])
-        if locked.size == 0:
+        # Eligible locked techs whose prerequisite (if any) is already unlocked
+        eligible = [
+            k for k in range(NUM_TECHS)
+            if (not self.tech_unlocked[n, k])
+            and (TECHS[k]["prereq"] is None or bool(self.tech_unlocked[n, TECH_IDX[TECHS[k]["prereq"]]]))
+        ]
+        if not eligible:
             return
 
-        # 3. Spend real money on R&D (paid to Scholars, or skilled fallback; ZERO free research points!)
+        # 3. Spend real SURPLUS money on R&D (paid to Scholars, or skilled fallback; ZERO free research points!)
         priv_spend = min(float(self.company_fund[n]) * 0.14, idx.size * pf * 0.45)
-        pub_spend = min(float(self.treasury[n]) * 0.018, idx.size * pf * 0.35)
+        treas_res = float(self.initial_base_money[n]) * 0.05
+        pub_avail = max(0.0, float(self.treasury[n]) - treas_res)
+        pub_spend = min(pub_avail * 0.016, idx.size * pf * 0.30)
         waqf_spend = 0.0
-        if cfg.finance == "islamic" and self.waqf_pool[n] > 5.0:
-            waqf_spend = min(float(self.waqf_pool[n]) * 0.04, idx.size * pf * 0.20)
+        if cfg.finance == "islamic" and self.waqf_pool[n] > 10.0:
+            waqf_spend = min((float(self.waqf_pool[n]) - 5.0) * 0.03, idx.size * pf * 0.16)
 
         tot_spend = priv_spend + pub_spend + waqf_spend
         if tot_spend <= EPS:
@@ -1387,28 +1458,31 @@ class BalancedNationSim:
         recipients = scholars if scholars.size > 0 else idx
         self.cash[recipients] += tot_spend / recipients.size
 
-        # 4. Convert spending to Research Points with diminishing returns sqrt(real_spend) * scholar_factor
-        real_spend = tot_spend / max(float(self.cpi[n]), 0.5)
-        sch_factor = 0.65 + 0.55 * min(1.5, float(scholars.size) / max(idx.size * 0.06, 1.0))
-        print_b = 1.40 if self.tech_unlocked[n, TECH_IDX["printing_press"]] else 1.0
+        # 4. Convert per-capita real spending to Research Points with diminishing returns
+        real_spend_pc = (tot_spend / max(idx.size, 1)) / cpi_now
+        sch_factor = 0.55 + 0.65 * min(1.5, float(scholars.size) / max(idx.size * 0.06, 1.0))
+        t_res = (1.30 if self.tech_unlocked[n, TECH_IDX["printing_press"]] else 1.0)
+        t_res *= (1.20 if self.tech_unlocked[n, TECH_IDX["telegraph"]] else 1.0)
+        t_res *= (1.30 if self.tech_unlocked[n, TECH_IDX["computing"]] else 1.0)
 
-        # Knowledge spillover from allied/trade-pact partners who already discovered next_tech
-        next_t = int(locked[0])
+        next_t = min(eligible, key=lambda k: TECHS[k]["cost"])
+
         spillover = 1.0
-        for other in range(self.num_nations):
-            if other != n and self.tech_unlocked[other, next_t] and (self.trade_pact[n, other] or self.defence_pact[n, other]):
-                spillover = 1.25
-                break
+        if self.trade_mode != "autarky" or self.alliances_enabled:
+            for other in range(self.num_nations):
+                if other != n and self.tech_unlocked[other, next_t] and (self.trade_pact[n, other] or self.defence_pact[n, other]):
+                    spillover = 1.12
+                    break
 
-        self.rp_accum[n] += math.sqrt(real_spend) * sch_factor * print_b * spillover * 0.65
+        self.rp_accum[n] += math.sqrt(real_spend_pc * 60.0) * sch_factor * t_res * spillover * 0.21
 
         # 5. Probabilistic discovery (deterministic per seed!)
         cost = float(TECHS[next_t]["cost"])
-        if self.rp_accum[n] >= cost * 0.55:
-            p_disc = min(0.45, (self.rp_accum[n] / cost) * 0.22)
+        if self.rp_accum[n] >= cost * 0.65:
+            p_disc = min(0.35, (self.rp_accum[n] / cost) * 0.16)
             if float(self.rng.random()) < p_disc:
                 self.tech_unlocked[n, next_t] = True
-                self.rp_accum[n] = max(0.0, self.rp_accum[n] - cost * 0.75)
+                self.rp_accum[n] = max(0.0, self.rp_accum[n] - cost * 0.85)
                 is_priv = priv_spend >= (pub_spend + waqf_spend)
                 if is_priv:
                     self.patent_ticks[n, next_t] = 180  # 15-year private patent
@@ -1421,15 +1495,24 @@ class BalancedNationSim:
                 )
 
     def _step_international_trade(self) -> None:
-        """Cross-border comparative-advantage trade across all 7 goods with transport cost & tariffs."""
+        """Cross-border comparative-advantage trade across all 7 goods with transport cost, tariffs & trade_mode."""
+        if self.trade_mode == "autarky":
+            return
         N = self.num_nations
+        is_lim = (self.trade_mode == "limited")
         for i in range(N):
             for j in range(i + 1, N):
                 if self.at_war[i, j]:
                     continue
-                tariff = 0.02 if self.trade_pact[i, j] else 0.08
+                if is_lim:
+                    tariff = 0.16 if self.trade_pact[i, j] else 0.24
+                    trans_mult = 2.4
+                else:
+                    tariff = 0.02 if self.trade_pact[i, j] else 0.08
+                    trans_mult = 1.0
                 ship_disc = 0.60 if (self.tech_unlocked[i, TECH_IDX["shipbuilding"]] or self.tech_unlocked[j, TECH_IDX["shipbuilding"]]) else 1.0
-                friction = tariff + TRANSPORT_COST * ship_disc
+                rail_disc = 0.65 if (self.tech_unlocked[i, TECH_IDX["railways"]] or self.tech_unlocked[j, TECH_IDX["railways"]]) else 1.0
+                friction = min(0.55, tariff + TRANSPORT_COST * trans_mult * ship_disc * rail_disc)
                 traded_any = False
                 for g in range(NUM_GOODS):
                     pi = float(self.prices[i, g]) * self.fx_rate[i]
@@ -1443,7 +1526,8 @@ class BalancedNationSim:
                     tot_s = float(np.sum(exp_surp))
                     if tot_s < 1.5:
                         continue
-                    qty = min(tot_s * 0.22, float(imp_idx.size) * 0.22)
+                    q_cap = 0.09 if is_lim else 0.22
+                    qty = min(tot_s * q_cap, float(imp_idx.size) * q_cap)
                     val_imp = qty * float(self.prices[imp_n, g]) * (1.0 - friction)
                     pay_imp = min(val_imp, float(self.treasury[imp_n]) * 0.03)
                     if pay_imp < 0.8:
@@ -1639,9 +1723,11 @@ class BalancedNationSim:
                         self._log_event("heir", msg)
 
             self.gdp_last_year[n] = self.gdp_year_acc[n]
-            yr_real_pc = (self.gdp_year_acc[n] / max(idx.size, 1)) / max(self.cpi[n], EPS)
-            self.gdp_real_ema[n] = yr_real_pc if self.gdp_real_ema[n] <= EPS else (0.75 * self.gdp_real_ema[n] + 0.25 * yr_real_pc)
             self.gdp_year_acc[n] = 0.0
+            self.real_gdp_last_year[n] = self.real_gdp_year_acc[n]
+            self.real_gdp_year_acc[n] = 0.0
+            yr_real_pc = self.real_gdp_last_year[n] / max(idx.size, 1)
+            self.gdp_real_ema[n] = yr_real_pc if self.gdp_real_ema[n] <= EPS else (0.70 * self.gdp_real_ema[n] + 0.30 * yr_real_pc)
 
         if N > 1:
             self._step_yearly_diplomacy()
@@ -1657,22 +1743,24 @@ class BalancedNationSim:
                 scarcity_i = float(np.mean(1.0 - np.clip(self.res_stock[i, :5] / np.maximum(self.res_initial[i, :5], 1.0), 0.0, 1.0)))
                 scarcity_j = float(np.mean(1.0 - np.clip(self.res_stock[j, :5] / np.maximum(self.res_initial[j, :5], 1.0), 0.0, 1.0)))
                 stress = 0.5 * (abs(self.inflation_yoy[i]) + abs(self.inflation_yoy[j])) + 0.35 * (scarcity_i + scarcity_j)
-                drift = self.rng.normal(1.2 if both_islamic else -1.8, 5.0) - stress * 14.0
+                diplo_base = (1.2 if both_islamic else -1.8) + (2.6 if self.alliances_enabled else 0.0)
+                drift = self.rng.normal(diplo_base, 5.5) - stress * 12.0
                 self.relations[i, j] = float(np.clip(self.relations[i, j] + drift, -100.0, 100.0))
                 self.relations[j, i] = self.relations[i, j]
 
                 rel = self.relations[i, j]
-                if rel >= 30.0 and not self.trade_pact[i, j]:
-                    self.trade_pact[i, j] = self.trade_pact[j, i] = True
-                    self._log_event("pact", f"Trade pact: {self.configs[i].name} & {self.configs[j].name}.")
-                elif rel < 5.0 and self.trade_pact[i, j]:
-                    self.trade_pact[i, j] = self.trade_pact[j, i] = False
-
-                if rel >= 55.0 and not self.defence_pact[i, j]:
-                    self.defence_pact[i, j] = self.defence_pact[j, i] = True
-                    self._log_event("pact", f"Defence alliance: {self.configs[i].name} & {self.configs[j].name}.")
-                elif rel < 20.0 and self.defence_pact[i, j]:
-                    self.defence_pact[i, j] = self.defence_pact[j, i] = False
+                if self.alliances_enabled:
+                    if self.trade_mode != "autarky":
+                        if rel >= 30.0 and not self.trade_pact[i, j]:
+                            self.trade_pact[i, j] = self.trade_pact[j, i] = True
+                            self._log_event("pact", f"Trade pact: {self.configs[i].name} & {self.configs[j].name}.")
+                        elif rel < 5.0 and self.trade_pact[i, j]:
+                            self.trade_pact[i, j] = self.trade_pact[j, i] = False
+                    if rel >= 32.0 and not self.defence_pact[i, j]:
+                        self.defence_pact[i, j] = self.defence_pact[j, i] = True
+                        self._log_event("pact", f"Defence alliance: {self.configs[i].name} & {self.configs[j].name}.")
+                    elif rel < 10.0 and self.defence_pact[i, j]:
+                        self.defence_pact[i, j] = self.defence_pact[j, i] = False
 
                 if self.wars_enabled and rel < -30.0:
                     base_p = 0.012 if both_islamic else 0.14
@@ -1696,15 +1784,16 @@ class BalancedNationSim:
     def nation_metrics(self, n: int) -> Dict[str, Any]:
         cfg = self.configs[n]
         idx = np.flatnonzero(self.nation == n)
-        net_w = np.maximum(0.0, self.cash[idx] + self.deposits[idx] + self.equity[idx] - self.debt[idx])
+        inv_val = np.sum(self.inv[idx] * self.prices[n], axis=1)
+        net_w = np.maximum(0.0, self.cash[idx] + self.deposits[idx] + self.equity[idx] + inv_val - self.debt[idx])
         gini = compute_gini(net_w)
-        pov_line = float(self.prices[n, G_GRAIN]) * 6.0
+        pov_line = 6.0 * float(BASE_PRICES[G_GRAIN]) * max(float(self.cpi[n]), 0.5)
         pov_rate = float(np.mean(net_w < pov_line)) if idx.size > 0 else 0.0
         base_m = self.nation_base_money_actual(n)
         broad_m2 = float(np.sum(self.cash[idx]) + np.sum(self.deposits[idx]))
         total_debt = float(np.sum(self.debt[idx]) + self.war_debt[n])
-        gdp_pc = (self.gdp_last_year[n] if self.tick >= 12 else self.gdp_month[n] * 12.0) / max(idx.size, 1)
-        real_gdp_pc = float(self.gdp_real_ema[n]) if self.tick >= 24 else (gdp_pc / max(self.cpi[n], EPS))
+        real_pc_cur = (self.real_gdp_last_year[n] if self.tick >= 12 else self.real_gdp_month[n] * 12.0) / max(idx.size, 1)
+        real_gdp_pc = float(self.gdp_real_ema[n]) if self.tick >= 24 else real_pc_cur
 
         # Resource stock % remaining
         res_pct = {
@@ -1834,7 +1923,7 @@ class BalancedNationSim:
         p_net = max(0.0, float(self.cash[p] + self.deposits[p] + self.equity[p] - self.debt[p]))
         p_role = int(self.job[p]) if int(self.job[p]) < NUM_ACTIVE_ROLES else 0
         return {
-            "version": "0.3.0",
+            "version": "0.4.0",
             "tick": self.tick,
             "total_ticks": self.total_ticks,
             "year": self.tick // 12,
@@ -1842,6 +1931,10 @@ class BalancedNationSim:
             "finished": self.tick >= self.total_ticks,
             "seed": self.seed,
             "wars_enabled": self.wars_enabled,
+            "interaction": self.interaction,
+            "trade_mode": self.trade_mode,
+            "alliances_enabled": self.alliances_enabled,
+            "num_techs": NUM_TECHS,
             "n_agents": self.n_agents,
             "view_nation": vn,
             "goods": [{"id": g, "name": GOOD_NAMES[g], "icon": GOOD_ICONS[g]} for g in range(NUM_GOODS)],
@@ -1882,11 +1975,12 @@ def run_multi_seed_experiment(
     npc_per_nation: int = 50,
     wars_enabled: bool = True,
     preset: str = "three_models",
+    interaction: str = "open",
 ) -> Dict[str, Any]:
     """Run identical 100-year headless simulations across multiple seeds (endowments shuffled per seed!)."""
     per_seed = []
     for s in seeds:
-        sim = BalancedNationSim(npc_per_nation=npc_per_nation, seed=s, wars_enabled=wars_enabled, preset=preset)
+        sim = BalancedNationSim(npc_per_nation=npc_per_nation, seed=s, wars_enabled=wars_enabled, preset=preset, interaction=interaction)
         sim.step(TOTAL_TICKS)
         per_seed.append([sim.nation_metrics(i) for i in range(sim.num_nations)])
 

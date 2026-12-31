@@ -73,12 +73,17 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps({
                 "ok": True,
                 "app": "balanced-nation",
-                "version": "0.3.0",
+                "version": "0.4.0",
                 "tick": tick,
                 "n_agents": n_agents,
                 "llm_hook": llm_hook.llm_enabled(),
                 "uptime_s": round(time.time() - START_TIME, 1),
             }))
+            return
+
+        if path == "/api/scenarios":
+            sp = Path(__file__).parent / "scenarios_v04.json"
+            self._send(200, sp.read_text() if sp.exists() else json.dumps({"scenarios": []}))
             return
 
         if path == "/api/state":
@@ -119,6 +124,7 @@ class Handler(BaseHTTPRequestHandler):
             npc_per_nation = max(10, min(1000, int(body.get("npc_per_nation", 40))))
             seed = int(body.get("seed", 42))
             wars_enabled = bool(body.get("wars_enabled", True))
+            interaction = str(body.get("interaction", "open"))
             player_nation = int(body.get("player_nation", 0))
             try:
                 new_sim = S.BalancedNationSim(
@@ -128,6 +134,7 @@ class Handler(BaseHTTPRequestHandler):
                     wars_enabled=wars_enabled,
                     player_nation=player_nation,
                     preset=preset,
+                    interaction=interaction,
                 )
             except Exception as exc:
                 self._send(400, json.dumps({"error": str(exc)}))

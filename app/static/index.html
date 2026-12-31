@@ -282,9 +282,11 @@
           <button onclick="setMetric('gdp_real_pc', this)">GDP</button>
           <button onclick="setMetric('cpi', this)">Inflation</button>
           <button onclick="setMetric('pareto', this)">⭐ Pareto</button>
+          <button onclick="setMetric('scenarios', this)">🔬 Scenarios</button>
         </div>
       </div>
       <canvas id="chart" class="chart" width="600" height="195"></canvas>
+      <div id="scenarios-box" style="display:none;margin-top:4px;"></div>
     </div>
   </section>
 </main>
@@ -305,6 +307,16 @@
         <option value="classic_duel">2 Nations — Islamic Gold vs Interest Fiat</option>
         <option value="islamic_peace">2 Nations — Both Islamic (Mediation)</option>
         <option value="single_peace">1 Nation — Peaceful Economy</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>Trade &amp; Alliances</label>
+      <select id="in-interaction">
+        <option value="open">Full Trade + Alliances (Default)</option>
+        <option value="limited_trade">Limited Trade (High Tariffs &amp; Quotas)</option>
+        <option value="autarky">Autarky (No Foreign Trade)</option>
+        <option value="no_alliances">No Alliances (Trade &amp; Wars Only)</option>
+        <option value="isolated">Isolated (No Trade, No Alliances)</option>
       </select>
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
@@ -331,6 +343,8 @@ let STATE = null;
 let VIEW_NATION = 0;
 let LENS = "town"; // "town" | "wealth" | "world"
 let METRIC = "gini";
+let SCENARIO_DATA = null;
+let SCEN_METRIC = "gdp";
 let SEL_GOOD = "grain";
 let EXPANDED_NATION = 0;
 let OPEN_DRAWER = null;
@@ -422,7 +436,8 @@ function setMetric(m, btn) {
 function selectNation(id) {
   VIEW_NATION = id;
   EXPANDED_NATION = (EXPANDED_NATION === id) ? id : id;
-  refresh();
+  if (new URLSearchParams(location.search).get("tab") === "scenarios") { METRIC = "scenarios"; document.querySelectorAll("#chart-tabs button").forEach(b => b.classList.toggle("active-pill", b.textContent.includes("Scenarios"))); }
+refresh();
 }
 
 function openMenu() { document.getElementById("menu-modal").classList.add("open"); }
@@ -436,6 +451,7 @@ async function startNew() {
     npc_per_nation: Number(document.getElementById("in-npcs").value) || 40,
     seed: Number(document.getElementById("in-seed").value) || 42,
     wars_enabled: document.getElementById("in-wars").checked,
+    interaction: document.getElementById("in-interaction").value,
   });
   document.getElementById("toast-text").textContent = "New 100-year run started!";
   render();
@@ -467,7 +483,7 @@ function render() {
   const vn = STATE.nations[STATE.view_nation] || STATE.nations[0];
 
   document.getElementById("clock-pill").textContent = `Y${STATE.year} · M${STATE.month} / 100Y${STATE.finished ? " ✓" : ""}`;
-  document.getElementById("meta-label").textContent = `${STATE.n_agents} NPCs · Seed ${STATE.seed}`;
+  document.getElementById("meta-label").textContent = `${STATE.n_agents} NPCs · ${STATE.interaction || "open"} · Seed ${STATE.seed}`;
 
   // Nation tabs
   document.getElementById("nation-tabs").innerHTML = STATE.nations.map(n => `
@@ -551,9 +567,9 @@ function render() {
             <span>Poverty: <b style="color:var(--ink)">${n.poverty_pct.toFixed(0)}%</b></span>
             <span>Debt: <b style="color:var(--ink)">${Math.round(n.total_debt)}</b></span>
             <span>Wars: <b style="color:var(--ink)">${n.wars_fought}</b></span>
-            <span>Techs: <b style="color:var(--ink)">🔬 ${n.techs_count || 0}/10</b></span>
+            <span>Techs: <b style="color:var(--ink)">🔬 ${n.techs_count || 0}/${STATE.num_techs || 16}</b></span>
           </div>
-          ${(n.techs && n.techs.length) ? `<div style="margin-bottom:4px;font-size:0.7rem;color:#bae6fd;">Inventions: ${n.techs.join(" · ")}</div>` : ""}
+          ${(n.techs && n.techs.length) ? `<div style="margin-bottom:4px;font-size:0.76rem;display:flex;flex-wrap:wrap;gap:3px;" title="Unlocked inventions">${n.techs.map(t => `<span title="${t}" style="background:#0f172a;border:1px solid #334155;border-radius:4px;padding:1px 4px;">${t.split(" ")[0]}</span>`).join("")}</div>` : ""}
           <div class="res-grid">
             ${RES_META.map(([k, lbl]) => {
               const pct = n.resources_pct[k] || 0;
@@ -711,8 +727,70 @@ function drawWorldMap() {
   ctx.textAlign = "left";
 }
 
+async function loadScenarios() {
+  if (!SCENARIO_DATA) SCENARIO_DATA = await api("/api/scenarios");
+  renderScenarios();
+}
+function setScenMetric(k) { SCEN_METRIC = k; renderScenarios(); }
+function renderScenarios() {
+  const box = document.getElementById("scenarios-box");
+  if (!SCENARIO_DATA || !SCENARIO_DATA.scenarios || !SCENARIO_DATA.scenarios.length) {
+    box.innerHTML = '<div style="color:var(--muted);font-size:0.8rem;">Loading 20-seed scenario study...</div>';
+    return;
+  }
+  const metas = [
+    ["gdp", "Real GDP", v => v.toFixed(0), ""],
+    ["gini", "Gini", v => v.toFixed(2), ""],
+    ["cpi_yr_pct", "CPI/yr", v => v.toFixed(1) + "%", ""],
+    ["poverty", "Poverty", v => v.toFixed(0) + "%", ""],
+    ["techs", "Techs/16", v => v.toFixed(1), ""],
+    ["wars", "Wars", v => v.toFixed(1), ""],
+  ];
+  const meta = metas.find(m => m[0] === SCEN_METRIC) || metas[0];
+  let maxVal = 0.01;
+  for (const sc of SCENARIO_DATA.scenarios) for (const n of sc.nations) maxVal = Math.max(maxVal, Number(n[SCEN_METRIC] || 0));
+  const cols = ["#2ecc71", "#e74c3c", "#a855f7"];
+  const pills = metas.map(([k, lbl]) => `<button class="${k===SCEN_METRIC?"active-pill":""}" style="padding:2px 7px;font-size:0.72rem;" onclick="setScenMetric('${k}')">${lbl}</button>`).join("");
+  const rows = SCENARIO_DATA.scenarios.map(sc => `
+    <tr>
+      <td style="font-size:0.73rem;color:#cbd5e1;white-space:nowrap;padding:3px 6px;">${sc.label}</td>
+      ${sc.nations.map((n, i) => {
+        const val = Number(n[SCEN_METRIC] || 0);
+        const pct = Math.min(100, (val / maxVal) * 100);
+        return `<td style="padding:3px 5px;width:24%;">
+          <div style="display:flex;justify-content:space-between;font-size:0.72rem;margin-bottom:2px;"><b>${meta[2](val)}</b></div>
+          <div style="height:6px;background:#1e293b;border-radius:3px;overflow:hidden;"><div style="height:100%;width:${pct}%;background:${cols[i]};"></div></div>
+        </td>`;
+      }).join("")}
+    </tr>`).join("");
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:4px;">
+      <div class="btn-group">${pills}</div>
+      <span style="font-size:0.7rem;color:var(--muted);">20 seeds · 150 NPCs/nation</span>
+    </div>
+    <table style="width:100%;border-collapse:collapse;">
+      <thead><tr style="font-size:0.72rem;color:var(--muted);border-bottom:1px solid #1e293b;">
+        <th style="text-align:left;padding:2px 6px;">Scenario</th>
+        <th style="text-align:left;padding:2px 5px;color:#2ecc71;">Al-Mizan</th>
+        <th style="text-align:left;padding:2px 5px;color:#e74c3c;">Novaterra</th>
+        <th style="text-align:left;padding:2px 5px;color:#a855f7;">Satoshi Isle</th>
+      </tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+}
+
 function drawChart() {
   const c = document.getElementById("chart");
+  const sbox = document.getElementById("scenarios-box");
+  if (METRIC === "scenarios") {
+    c.style.display = "none";
+    sbox.style.display = "block";
+    document.getElementById("chart-title").textContent = "🔬 Scenario × Model Study (20 Seeds)";
+    loadScenarios();
+    return;
+  }
+  c.style.display = "block";
+  sbox.style.display = "none";
   const ctx = c.getContext("2d");
   const W = c.width, H = c.height;
   ctx.fillStyle = "#101720"; ctx.fillRect(0, 0, W, H);
@@ -789,6 +867,7 @@ window.addEventListener("keydown", (e) => {
   if (d) { e.preventDefault(); act("walk", { x: p.x + d[0], y: p.y + d[1] }); }
 });
 
+if (new URLSearchParams(location.search).get("tab") === "scenarios") { METRIC = "scenarios"; document.querySelectorAll("#chart-tabs button").forEach(b => b.classList.toggle("active-pill", b.textContent.includes("Scenarios"))); }
 refresh();
 </script>
 </body>
