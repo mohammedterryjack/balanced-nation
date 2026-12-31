@@ -73,7 +73,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps({
                 "ok": True,
                 "app": "balanced-nation",
-                "version": "0.1.0",
+                "version": "0.2.0",
                 "tick": tick,
                 "n_agents": n_agents,
                 "llm_hook": llm_hook.llm_enabled(),
@@ -161,10 +161,10 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/experiment":
-            seeds = body.get("seeds", [1, 2, 3, 4, 5])
+            seeds = body.get("seeds", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
             if not isinstance(seeds, list) or not seeds:
                 seeds = [1, 2, 3, 4, 5]
-            seeds = [int(s) for s in seeds[:10]]
+            seeds = [int(s) for s in seeds[:12]]
             npc_per_nation = max(10, min(250, int(body.get("npc_per_nation", 40))))
             wars_enabled = bool(body.get("wars_enabled", True))
             preset = str(body.get("preset", "four_corners"))

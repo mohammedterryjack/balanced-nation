@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless performance benchmark (200 / 1,000 / 5,000 NPCs) and 100-year multi-seed experiment."""
+"""Headless performance benchmark (200 / 1,000 / 5,000 NPCs) and 10-seed 100-year experiment."""
 from __future__ import annotations
 
 import json
@@ -13,7 +13,6 @@ import sim as S  # noqa: E402
 
 def bench_scale() -> list[dict]:
     results = []
-    # 4 nations -> npc_per_nation = 50 (200), 250 (1000), 1250 (5000)
     for total_npcs in (200, 1000, 5000):
         per_n = total_npcs // 4
         model = S.BalancedNationSim(npc_per_nation=per_n, seed=42, wars_enabled=True, preset="four_corners")
@@ -33,16 +32,15 @@ def bench_scale() -> list[dict]:
 
 
 def main() -> None:
-    print("=== SCALE BENCHMARK (100 years = 1,200 ticks, 4 nations) ===", flush=True)
-    scale = bench_scale()
-    for r in scale:
+    print("=== v0.2 SCALE BENCHMARK (100 years = 1,200 ticks, 4 nations, 7 goods, 6 resources) ===", flush=True)
+    for r in bench_scale():
         print(
             f"  {r['total_npcs']:5d} NPCs: {r['elapsed_s']:6.3f}s | {r['ticks_per_sec']:7.1f} ticks/s | invariants_ok={r['invariants_ok']}",
             flush=True,
         )
 
-    print("\n=== 100-YEAR MULTI-SEED EXPERIMENT (seeds 1..5, 200 NPCs, wars=True) ===", flush=True)
-    exp = S.run_multi_seed_experiment(seeds=[1, 2, 3, 4, 5], npc_per_nation=50, wars_enabled=True, preset="four_corners")
+    print("\n=== 10-SEED 100-YEAR EXPERIMENT (seeds 1..10, 200 NPCs, endowments shuffled per seed, wars=True) ===", flush=True)
+    exp = S.run_multi_seed_experiment(seeds=list(range(1, 11)), npc_per_nation=50, wars_enabled=True, preset="four_corners")
     print(json.dumps(exp, indent=2), flush=True)
 
 

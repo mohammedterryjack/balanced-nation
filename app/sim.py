@@ -1,35 +1,84 @@
-"""Balanced Nation — Vectorised NumPy Stock-Flow-Consistent ABM Simulation Core.
+"""Balanced Nation v0.2 — Vectorised NumPy Stock-Flow-Consistent ABM with Limited Resources & Trades.
 
 Simulates 1 to 5 nations over 100 years (1,200 monthly ticks) with up to 5,000+ NPCs.
-Each nation locks its Finance Law ("islamic" | "interest") and Money Law ("commodity" | "fiat")
-at setup. All nations start with identical per-capita purchasing power, resources, and
-productivity so differences emerge from the rules, not parameter bias.
+- 7 Goods: grain, wood, stone, iron, cloth, tools, spices (+ gold/silver ore for commodity minting).
+- 8 Trades: farmer, woodcutter, quarryman, miner, weaver, smith, merchant, banker (+ unemployed).
+- Acquired skills: practice XP per trade, 40% heir apprenticeship inheritance, market-driven switching
+  with retraining cost.
+- 5 Finite Resource Stocks per nation:
+  * Renewable (logistic regrowth, degrade if overharvested): farmland, forest, spice_grove
+  * Non-renewable (strictly depleting): quarry (stone), iron_mine (iron), plus gold_vein (precious metal)
+- Fair by design: every nation starts with the EXACT SAME total endowment value in a distinct
+  regional mix, shuffled per seed so Finance Law is never confounded with geography.
+- Strict Stock-Flow Consistency for BOTH money and physical resources every tick.
 """
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-# Job enum (int8)
-JOB_FARMER = 0
-JOB_MINER = 1
-JOB_SMITH = 2
-JOB_MERCHANT = 3
-JOB_BANKER = 4
-JOB_SOLDIER = 5
-JOB_UNEMPLOYED = 6
+# --- Goods (7 tradable goods) ---
+G_GRAIN = 0
+G_WOOD = 1
+G_STONE = 2
+G_IRON = 3
+G_CLOTH = 4
+G_TOOLS = 5
+G_SPICES = 6
+NUM_GOODS = 7
 
-JOB_NAMES = [
+GOOD_NAMES = ["grain", "wood", "stone", "iron", "cloth", "tools", "spices"]
+GOOD_ICONS = ["🌾", "🪵", "🪨", "⛏", "🧵", "🔧", "✨"]
+BASE_PRICES = np.array([5.0, 4.0, 6.0, 8.0, 7.0, 14.0, 16.0], dtype=np.float64)
+
+# --- Trades / Roles (8 active trades + unemployed) ---
+ROLE_FARMER = 0
+ROLE_WOODCUTTER = 1
+ROLE_QUARRYMAN = 2
+ROLE_MINER = 3
+ROLE_WEAVER = 4
+ROLE_SMITH = 5
+ROLE_MERCHANT = 6
+ROLE_BANKER = 7
+ROLE_UNEMPLOYED = 8
+NUM_ACTIVE_ROLES = 8
+
+ROLE_NAMES = [
     "farmer",
+    "woodcutter",
+    "quarryman",
     "miner",
+    "weaver",
     "smith",
     "merchant",
     "banker",
-    "soldier",
     "unemployed",
+]
+
+# --- Finite Resource Stocks per Nation (6 stocks) ---
+RES_FARMLAND = 0   # Renewable (soil fertility / carrying capacity)
+RES_FOREST = 1     # Renewable (logistic timber regrowth)
+RES_QUARRY = 2     # Non-renewable (stone stock)
+RES_IRON = 3       # Non-renewable (iron ore stock)
+RES_SPICE = 4      # Slow renewable (spice groves)
+RES_GOLD = 5       # Non-renewable (precious metal vein for commodity minting)
+NUM_RESOURCES = 6
+
+RESOURCE_NAMES = ["farmland", "forest", "quarry", "iron", "spice", "gold"]
+RESOURCE_ICONS = ["🌾", "🪵", "🪨", "⛏", "✨", "🪙"]
+RESOURCE_RENEWABLE = [True, True, False, False, True, False]
+
+# Equal-total-value regional endowment archetypes (sum of weights = 5.0 across the 5 main resources; gold=1.0 equal)
+# Shuffled per seed across nations so geography is never confounded with Finance Law!
+ENDOWMENT_ARCHETYPES = [
+    ("Breadbasket", np.array([1.70, 0.90, 0.70, 0.70, 1.00, 1.00])),
+    ("Timber & Spice", np.array([0.90, 1.65, 0.65, 0.65, 1.15, 1.00])),
+    ("Iron Highlands", np.array([0.75, 0.80, 1.45, 1.50, 0.50, 1.00])),
+    ("Trade Oasis", np.array([1.00, 0.95, 0.95, 0.90, 1.20, 1.00])),
+    ("Stone Frontier", np.array([0.85, 1.10, 1.55, 0.95, 0.55, 1.00])),
 ]
 
 DEFAULT_PRESETS = {
@@ -56,13 +105,15 @@ TOTAL_TICKS = 1200  # 100 years * 12 months
 INITIAL_CASH_PER_NPC = 100.0
 INITIAL_TREASURY_PER_NPC = 25.0
 INITIAL_BANK_RESERVES_PER_NPC = 20.0
-RESERVE_RATIO = 0.10
-NISAB_BASE = 60.0  # Threshold for Zakat (2.5% yearly above nisab)
+RESERVE_RATIO = 0.10      # Canonical 10% fractional-reserve floor
+NISAB_BASE = 85.0         # Canonical 85g-gold-equivalent nisab baseline (neutral, not tuned!)
+ZAKAT_RATE = 0.025        # Canonical 2.5% yearly Zakat
+RETRAIN_COST_MULT = 1.2   # Retraining fee = 1.2x food price (neutral friction)
+TRANSPORT_COST = 0.04     # 4% cross-border shipping cost
 EPS = 1e-9
 
 
 def compute_gini(values: np.ndarray) -> float:
-    """Compute Gini coefficient in [0, 1] for non-negative wealth array."""
     if values.size <= 1:
         return 0.0
     v = np.maximum(values, 0.0)
@@ -92,7 +143,7 @@ class NationConfig:
 
 
 class BalancedNationSim:
-    """Vectorised NumPy ABM for Balanced Nation."""
+    """Vectorised NumPy ABM for Balanced Nation v0.2."""
 
     def __init__(
         self,
@@ -103,10 +154,7 @@ class BalancedNationSim:
         player_nation: int = 0,
         preset: str = "four_corners",
     ) -> None:
-        if nations is None:
-            raw_nations = DEFAULT_PRESETS.get(preset, DEFAULT_PRESETS["four_corners"])
-        else:
-            raw_nations = nations
+        raw_nations = DEFAULT_PRESETS.get(preset, DEFAULT_PRESETS["four_corners"]) if nations is None else nations
         if not (1 <= len(raw_nations) <= 5):
             raise ValueError("Balanced Nation supports 1 to 5 nations.")
         if npc_per_nation < 10:
@@ -132,72 +180,90 @@ class BalancedNationSim:
         self.player_idx = 0
         self.player_nation_init = int(max(0, min(self.num_nations - 1, player_nation)))
 
-        n_total = self.num_nations * self.npc_per_nation
+        N = self.num_nations
+        n_total = N * self.npc_per_nation
         self.n_agents = n_total
 
-        # --- Agent Structure-of-Arrays (all identical initial conditions across nations) ---
-        self.nation = np.repeat(np.arange(self.num_nations, dtype=np.int32), self.npc_per_nation)
-        # Put player (index 0) in player_nation_init by swapping if needed
+        # --- Agent Structure-of-Arrays ---
+        self.nation = np.repeat(np.arange(N, dtype=np.int32), self.npc_per_nation)
         if self.player_nation_init != 0:
             swap_i = self.player_nation_init * self.npc_per_nation
             self.nation[0], self.nation[swap_i] = self.nation[swap_i], self.nation[0]
 
-        # Symmetric initial jobs per nation (same distribution for every nation!)
-        base_jobs = np.zeros(self.npc_per_nation, dtype=np.int8)
-        n_farm = max(1, int(round(self.npc_per_nation * 0.42)))
-        n_mine = max(1, int(round(self.npc_per_nation * 0.14)))
-        n_smith = max(1, int(round(self.npc_per_nation * 0.18)))
-        n_merch = max(1, int(round(self.npc_per_nation * 0.14)))
-        n_bank = max(1, int(round(self.npc_per_nation * 0.06)))
-        # rest unemployed
+        # Identical initial role distribution per nation
+        base_roles = np.zeros(self.npc_per_nation, dtype=np.int8)
+        shares = [0.30, 0.12, 0.08, 0.10, 0.10, 0.12, 0.10, 0.05]  # sums to 0.97; rest unemployed
         idx = 0
-        base_jobs[idx:idx + n_farm] = JOB_FARMER; idx += n_farm
-        base_jobs[idx:idx + n_mine] = JOB_MINER; idx += n_mine
-        base_jobs[idx:idx + n_smith] = JOB_SMITH; idx += n_smith
-        base_jobs[idx:idx + n_merch] = JOB_MERCHANT; idx += n_merch
-        base_jobs[idx:idx + n_bank] = JOB_BANKER; idx += n_bank
-        base_jobs[idx:] = JOB_UNEMPLOYED
+        for r_id, sh in enumerate(shares):
+            cnt = max(1, int(round(self.npc_per_nation * sh)))
+            end = min(self.npc_per_nation, idx + cnt)
+            base_roles[idx:end] = r_id
+            idx = end
+        if idx < self.npc_per_nation:
+            base_roles[idx:] = ROLE_UNEMPLOYED
 
-        self.job = np.tile(base_jobs, self.num_nations).astype(np.int8)
-        self.job[self.player_idx] = JOB_MERCHANT  # Player starts as an active citizen merchant
+        self.job = np.tile(base_roles, N).astype(np.int8)
+        self.job[self.player_idx] = ROLE_MERCHANT
 
-        # Symmetric initial ages & skills (drawn once per slot and tiled across nations for fairness!)
+        # Per-trade acquired skill matrix: shape (n_agents, 8), symmetric across nations at start
         slot_ages = self.rng.integers(20, 56, size=self.npc_per_nation).astype(np.float64)
-        slot_skill = self.rng.uniform(0.85, 1.15, size=self.npc_per_nation)
-        self.age = np.tile(slot_ages, self.num_nations)
+        slot_skills = self.rng.uniform(0.85, 1.15, size=(self.npc_per_nation, NUM_ACTIVE_ROLES))
+        self.age = np.tile(slot_ages, N)
         self.age[self.player_idx] = 24.0
-        self.skill = np.tile(slot_skill, self.num_nations)
-        self.skill[self.player_idx] = 1.05
+        self.trade_skill = np.tile(slot_skills, (N, 1))
+        self.trade_skill[self.player_idx, :] = 1.05
+        self.retrain_penalty = np.zeros(n_total, dtype=np.float64)  # 0..1 temporary dip when switching trade
 
+        # Financial & physical inventory arrays
         self.cash = np.full(n_total, INITIAL_CASH_PER_NPC, dtype=np.float64)
         self.deposits = np.zeros(n_total, dtype=np.float64)
-        self.debt = np.zeros(n_total, dtype=np.float64)       # Interest loans or Qard Hasan principal
-        self.equity = np.zeros(n_total, dtype=np.float64)     # Mudarabah/Musharakah venture capital
-        self.food = np.full(n_total, 6.0, dtype=np.float64)
-        self.tools = np.full(n_total, 2.0, dtype=np.float64)
+        self.debt = np.zeros(n_total, dtype=np.float64)
+        self.equity = np.zeros(n_total, dtype=np.float64)
+        self.inv = np.zeros((n_total, NUM_GOODS), dtype=np.float64)
+        self.inv[:, G_GRAIN] = 4.0
+        self.inv[:, G_WOOD] = 1.5
+        self.inv[:, G_STONE] = 1.0
+        self.inv[:, G_IRON] = 1.0
+        self.inv[:, G_CLOTH] = 1.5
+        self.inv[:, G_TOOLS] = 1.5
+        self.inv[:, G_SPICES] = 0.5
+
         self.health = np.full(n_total, 1.0, dtype=np.float64)
         self.trust = np.full(n_total, 0.5, dtype=np.float64)
         self.charity_given = np.zeros(n_total, dtype=np.float64)
         self.generation = np.ones(n_total, dtype=np.int32)
-        self.is_refugee = np.zeros(n_total, dtype=np.bool_)
 
-        # Map positions on 20x14 tile town grid (for pixel-art LOD rendering)
+        # Town map positions (20x14 grid for pixel-art LOD)
         self.pos_x = self.rng.uniform(2.0, 17.0, size=n_total)
         self.pos_y = self.rng.uniform(2.0, 11.0, size=n_total)
         self.pos_x[self.player_idx] = 10.0
         self.pos_y[self.player_idx] = 7.0
 
-        # --- Nation-level state arrays (length = num_nations) ---
-        N = self.num_nations
+        # --- Finite Resource Endowments (Equal total value, shuffled per seed!) ---
+        # Scale stock sizes with npc_per_nation so 200 and 5,000 NPC runs behave consistently!
+        perm = self.rng.permutation(len(ENDOWMENT_ARCHETYPES))[:N]
+        self.endowment_names: List[str] = [ENDOWMENT_ARCHETYPES[int(k)][0] for k in perm]
+        # Base stocks per NPC:
+        # Farmland fertility=100*pop, Forest=120*pop, Quarry=220*pop, Iron=220*pop, Spice=80*pop, Gold=180*pop
+        base_per_npc = np.array([100.0, 120.0, 220.0, 220.0, 80.0, 180.0], dtype=np.float64) * self.npc_per_nation
+        self.res_stock = np.zeros((N, NUM_RESOURCES), dtype=np.float64)
+        self.res_cap = np.zeros((N, NUM_RESOURCES), dtype=np.float64)  # Carrying capacity (degrades if overused!)
+        for n in range(N):
+            weights = ENDOWMENT_ARCHETYPES[int(perm[n])][1]
+            self.res_stock[n] = base_per_npc * weights
+            self.res_cap[n] = self.res_stock[n].copy()
+        self.res_initial = self.res_stock.copy()
+        # Stock-flow conservation ledger for resources!
+        self.res_ledger = self.res_stock.copy()
+
+        # --- Nation-level Financial State ---
         self.treasury = np.full(N, INITIAL_TREASURY_PER_NPC * self.npc_per_nation, dtype=np.float64)
         self.bank_reserves = np.full(N, INITIAL_BANK_RESERVES_PER_NPC * self.npc_per_nation, dtype=np.float64)
-        self.welfare_pool = np.zeros(N, dtype=np.float64)  # Zakat pool (Islamic) or welfare fund (Interest)
-        self.waqf_pool = np.zeros(N, dtype=np.float64)     # Waqf endowment (Islamic)
-        self.bank_loans = np.zeros(N, dtype=np.float64)    # Aggregate bank loan book
-        self.bank_equity = np.full(N, INITIAL_BANK_RESERVES_PER_NPC * self.npc_per_nation, dtype=np.float64)
+        self.welfare_pool = np.zeros(N, dtype=np.float64)
+        self.waqf_pool = np.zeros(N, dtype=np.float64)
+        self.bank_loans = np.zeros(N, dtype=np.float64)
         self.war_debt = np.zeros(N, dtype=np.float64)
 
-        # Stock-flow conservation ledger for base money per nation
         self.base_money_ledger = (
             np.full(N, INITIAL_CASH_PER_NPC * self.npc_per_nation, dtype=np.float64)
             + self.treasury
@@ -207,24 +273,23 @@ class BalancedNationSim:
         )
         self.initial_base_money = self.base_money_ledger.copy()
         self.money_created_cum = np.zeros(N, dtype=np.float64)
-        self.money_destroyed_cum = np.zeros(N, dtype=np.float64)
 
-        # Prices (Food, Tools), wages, policy rate, FX rate vs unit 1.0
-        self.price_food = np.full(N, 5.0, dtype=np.float64)
-        self.price_tools = np.full(N, 12.0, dtype=np.float64)
-        self.prev_cpi = np.full(N, 1.0, dtype=np.float64)
-        self.cpi = np.full(N, 1.0, dtype=np.float64)
+        # Prices for all 7 goods per nation: shape (N, 7)
+        self.prices = np.tile(BASE_PRICES, (N, 1))
+        self.prev_cpi = np.ones(N, dtype=np.float64)
+        self.cpi = np.ones(N, dtype=np.float64)
         self.inflation_yoy = np.zeros(N, dtype=np.float64)
-        self.policy_rate = np.full(N, 0.04, dtype=np.float64)  # Annual rate (interest nations)
-        self.fx_rate = np.ones(N, dtype=np.float64)            # Value of 1 unit of nation's currency
+        self.policy_rate = np.full(N, 0.04, dtype=np.float64)
+        self.fx_rate = np.ones(N, dtype=np.float64)
         self.gdp_month = np.zeros(N, dtype=np.float64)
         self.gdp_year_acc = np.zeros(N, dtype=np.float64)
         self.gdp_last_year = np.zeros(N, dtype=np.float64)
+        self.trade_vol_cum = np.zeros(N, dtype=np.float64)
         self.defaults_cum = np.zeros(N, dtype=np.int32)
         self.wars_fought = np.zeros(N, dtype=np.int32)
         self.casualties_cum = np.zeros(N, dtype=np.int32)
 
-        # Diplomacy matrices (N x N)
+        # Diplomacy matrices
         self.relations = np.full((N, N), 20.0, dtype=np.float64)
         np.fill_diagonal(self.relations, 0.0)
         self.trade_pact = np.zeros((N, N), dtype=np.bool_)
@@ -232,14 +297,13 @@ class BalancedNationSim:
         self.at_war = np.zeros((N, N), dtype=np.bool_)
         self.war_weariness = np.zeros((N, N), dtype=np.float64)
 
-        # Event log & yearly history for charts
         self.events: List[Dict[str, Any]] = []
         self.history: List[Dict[str, Any]] = []
-        self.player_log: List[str] = ["Joined as a citizen. Laws are locked for 100 years."]
+        self.player_log: List[str] = ["Joined as a citizen. Pick a trade, gather, craft or trade across borders!"]
         self._record_history()
 
     # ------------------------------------------------------------------
-    # Helpers
+    # Helpers & Conservation Invariants
     # ------------------------------------------------------------------
     def _log_event(self, kind: str, text: str) -> None:
         self.events.append({
@@ -265,41 +329,53 @@ class BalancedNationSim:
             + self.waqf_pool[n]
         )
 
+    def _extract_resource(self, n: int, r_id: int, desired: float) -> float:
+        """Strictly extract from finite resource stock and update resource stock-flow ledger."""
+        if desired <= 0.0 or self.res_stock[n, r_id] <= EPS:
+            return 0.0
+        actual = min(desired, float(self.res_stock[n, r_id]))
+        self.res_stock[n, r_id] -= actual
+        self.res_ledger[n, r_id] -= actual
+        return actual
+
     def verify_invariants(self, tol: float = 1e-4) -> List[str]:
-        """Return list of invariant violations (empty means all checks passed)."""
         errs: List[str] = []
-        for arr_name, arr in [
+        for name, arr in [
             ("cash", self.cash),
             ("deposits", self.deposits),
             ("debt", self.debt),
             ("equity", self.equity),
-            ("food", self.food),
-            ("tools", self.tools),
-            ("price_food", self.price_food),
-            ("price_tools", self.price_tools),
+            ("inv", self.inv),
+            ("prices", self.prices),
             ("treasury", self.treasury),
             ("bank_reserves", self.bank_reserves),
+            ("res_stock", self.res_stock),
         ]:
             if not np.all(np.isfinite(arr)):
-                errs.append(f"Non-finite values in {arr_name} at tick {self.tick}")
+                errs.append(f"Non-finite values in {name} at tick {self.tick}")
             if np.any(arr < -tol):
-                errs.append(f"Negative values in {arr_name} (min={float(np.min(arr)):.6f}) at tick {self.tick}")
+                errs.append(f"Negative values in {name} (min={float(np.min(arr)):.6f}) at tick {self.tick}")
 
         for n in range(self.num_nations):
             actual = self.nation_base_money_actual(n)
             expected = float(self.base_money_ledger[n])
             if abs(actual - expected) > max(tol, 1e-6 * abs(expected)):
                 errs.append(
-                    f"Stock-flow violation in {self.configs[n].name} at tick {self.tick}: "
-                    f"actual={actual:.6f} vs ledger={expected:.6f} (diff={actual - expected:.6f})"
+                    f"Money stock-flow violation in {self.configs[n].name} at tick {self.tick}: "
+                    f"actual={actual:.6f} vs ledger={expected:.6f}"
                 )
+            for r in range(NUM_RESOURCES):
+                if abs(float(self.res_stock[n, r]) - float(self.res_ledger[n, r])) > max(tol, 1e-6 * abs(float(self.res_ledger[n, r]))):
+                    errs.append(
+                        f"Resource stock-flow violation ({RESOURCE_NAMES[r]}) in {self.configs[n].name} at tick {self.tick}"
+                    )
             pop_n = int(np.sum(self.nation == n))
             if pop_n < max(1, int(self.npc_per_nation * 0.4)):
                 errs.append(f"Population collapse in {self.configs[n].name}: {pop_n}")
         return errs
 
     # ------------------------------------------------------------------
-    # Player citizen actions
+    # Player Citizen Actions (v0.2: Trade Picker, Produce, Local & Cross-Border Trade)
     # ------------------------------------------------------------------
     def player_action(self, action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         params = params or {}
@@ -308,50 +384,137 @@ class BalancedNationSim:
         cfg = self.configs[n]
 
         if action == "walk":
-            tx = float(params.get("x", self.pos_x[p]))
-            ty = float(params.get("y", self.pos_y[p]))
-            self.pos_x[p] = float(max(1.0, min(18.0, tx)))
-            self.pos_y[p] = float(max(1.0, min(12.0, ty)))
+            self.pos_x[p] = float(max(1.0, min(18.0, float(params.get("x", self.pos_x[p])))))
+            self.pos_y[p] = float(max(1.0, min(12.0, float(params.get("y", self.pos_y[p])))))
             return {"ok": True, "msg": f"Walked to ({self.pos_x[p]:.0f}, {self.pos_y[p]:.0f})"}
 
+        if action == "choose_role":
+            role_name = str(params.get("role", "farmer")).lower()
+            if role_name not in ROLE_NAMES[:NUM_ACTIVE_ROLES]:
+                return {"ok": False, "msg": f"Unknown trade: {role_name}"}
+            new_r = ROLE_NAMES.index(role_name)
+            if int(self.job[p]) == new_r:
+                return {"ok": True, "msg": f"Already working as a {role_name}."}
+            fee = min(self.cash[p] * 0.25, float(self.prices[n, G_GRAIN]) * RETRAIN_COST_MULT)
+            self.cash[p] -= fee
+            self.treasury[n] += fee
+            self.job[p] = new_r
+            self.retrain_penalty[p] = 0.25
+            msg = f"Switched trade to {role_name} (retraining fee {fee:.1f})."
+            self.player_log.append(msg)
+            return {"ok": True, "msg": msg}
+
         if action == "work":
-            # Citizen puts in extra shift producing food & tools and earning skill-scaled wage
-            want = self.price_food[n] * 7.5 * self.skill[p]
-            from_t = min(self.treasury[n] * 0.10, want)
-            self.treasury[n] -= from_t
-            self.cash[p] += from_t
-            earned = from_t
-            if earned < want * 0.5 and self.bank_reserves[n] > 20.0:
-                from_b = min(self.bank_reserves[n] * 0.02, want - earned)
-                self.bank_reserves[n] -= from_b
-                self.cash[p] += from_b
-                earned += from_b
-            self.food[p] += 2.0
-            self.tools[p] += 0.6
-            self.skill[p] = min(2.5, self.skill[p] + 0.04)
-            msg = f"Worked hard: +{earned:.1f} cash, +2.0 food, +0.6 tools."
+            # Produce according to the player's current trade, strictly drawing from finite resources!
+            r = int(self.job[p]) if int(self.job[p]) < NUM_ACTIVE_ROLES else ROLE_FARMER
+            sk = float(self.trade_skill[p, r]) * (1.0 - self.retrain_penalty[p])
+            tool_b = 1.0 + 0.15 * min(float(self.inv[p, G_TOOLS]), 3.0)
+            self.trade_skill[p, r] = min(2.0, self.trade_skill[p, r] + 0.035)
+            self.retrain_penalty[p] = max(0.0, self.retrain_penalty[p] - 0.15)
+
+            if r == ROLE_FARMER:
+                ext = self._extract_resource(n, RES_FARMLAND, 2.2 * sk * tool_b)
+                self.inv[p, G_GRAIN] += ext
+                msg = f"Farmed +{ext:.1f} 🌾 grain (skill {self.trade_skill[p, r]:.2f})."
+            elif r == ROLE_WOODCUTTER:
+                ext = self._extract_resource(n, RES_FOREST, 2.4 * sk * tool_b)
+                self.inv[p, G_WOOD] += ext
+                msg = f"Chopped +{ext:.1f} 🪵 wood."
+            elif r == ROLE_QUARRYMAN:
+                ext = self._extract_resource(n, RES_QUARRY, 1.8 * sk * tool_b)
+                self.inv[p, G_STONE] += ext
+                msg = f"Quarried +{ext:.1f} 🪨 stone."
+            elif r == ROLE_MINER:
+                ext = self._extract_resource(n, RES_IRON, 1.7 * sk * tool_b)
+                self.inv[p, G_IRON] += ext
+                msg = f"Mined +{ext:.1f} ⛏ iron."
+            elif r == ROLE_WEAVER:
+                ext = self._extract_resource(n, RES_FARMLAND, 1.6 * sk)
+                self.inv[p, G_CLOTH] += ext
+                msg = f"Wove +{ext:.1f} 🧵 cloth."
+            elif r == ROLE_SMITH:
+                if self.inv[p, G_IRON] >= 0.8 and self.inv[p, G_WOOD] >= 0.8:
+                    self.inv[p, G_IRON] -= 0.8
+                    self.inv[p, G_WOOD] -= 0.8
+                    made = 1.8 * sk
+                    self.inv[p, G_TOOLS] += made
+                    msg = f"Forged +{made:.1f} 🔧 tools (used iron + wood)."
+                else:
+                    # Earn smithing wage if short on raw ore
+                    wage = min(self.treasury[n] * 0.04, float(self.prices[n, G_TOOLS]) * 0.8 * sk)
+                    self.treasury[n] -= wage
+                    self.cash[p] += wage
+                    msg = f"Repaired tools for +{wage:.1f} cash (buy iron+wood to forge)."
+            elif r == ROLE_MERCHANT:
+                ext = self._extract_resource(n, RES_SPICE, 1.0 * sk)
+                self.inv[p, G_SPICES] += ext
+                wage = min(self.treasury[n] * 0.04, float(self.prices[n, G_GRAIN]) * 2.2 * sk)
+                self.treasury[n] -= wage
+                self.cash[p] += wage
+                msg = f"Caravan work: +{ext:.1f} ✨ spices, +{wage:.1f} cash."
+            else:
+                wage = min(self.treasury[n] * 0.04, float(self.prices[n, G_GRAIN]) * 2.8 * sk)
+                self.treasury[n] -= wage
+                self.cash[p] += wage
+                msg = f"Banking work: +{wage:.1f} cash."
             self.player_log.append(msg)
             return {"ok": True, "msg": msg}
 
-        if action == "buy_food":
-            cost = float(self.price_food[n]) * 2.0
+        if action == "buy_good":
+            g = self._parse_good(params.get("good", "grain"))
+            qty = max(0.5, min(5.0, float(params.get("qty", 1.5))))
+            cost = float(self.prices[n, g]) * qty
             if self.cash[p] < cost:
-                return {"ok": False, "msg": f"Need {cost:.1f} cash to buy food."}
+                return {"ok": False, "msg": f"Need {cost:.1f} cash to buy {qty:.1f} {GOOD_NAMES[g]}."}
             self.cash[p] -= cost
-            self.treasury[n] += cost  # Market clearing pool (treasury acts as public granary buffer)
-            self.food[p] += 2.0
-            msg = f"Bought 2 food for {cost:.1f}."
+            self.treasury[n] += cost
+            self.inv[p, g] += qty
+            msg = f"Bought {qty:.1f} {GOOD_ICONS[g]} {GOOD_NAMES[g]} for {cost:.1f}."
             self.player_log.append(msg)
             return {"ok": True, "msg": msg}
 
-        if action == "sell_tools":
-            if self.tools[p] < 1.0:
-                return {"ok": False, "msg": "No tools to sell."}
-            rev = min(self.treasury[n] * 0.05, float(self.price_tools[n]))
-            self.tools[p] -= 1.0
+        if action == "sell_good":
+            g = self._parse_good(params.get("good", "grain"))
+            qty = min(float(self.inv[p, g]), max(0.5, float(params.get("qty", 2.0))))
+            if qty < 0.25:
+                return {"ok": False, "msg": f"Not enough {GOOD_NAMES[g]} to sell."}
+            rev = min(self.treasury[n] * 0.08, float(self.prices[n, g]) * qty)
+            if rev < 0.2:
+                return {"ok": False, "msg": "Local market liquidity is low right now."}
+            self.inv[p, g] -= qty
             self.treasury[n] -= rev
             self.cash[p] += rev
-            msg = f"Sold 1 tool for {rev:.1f}."
+            msg = f"Sold {qty:.1f} {GOOD_ICONS[g]} {GOOD_NAMES[g]} for +{rev:.1f}."
+            self.player_log.append(msg)
+            return {"ok": True, "msg": msg}
+
+        if action == "export_good":
+            if self.num_nations < 2:
+                return {"ok": False, "msg": "Need at least 2 nations to export abroad."}
+            g = self._parse_good(params.get("good", "spices"))
+            target = int(params.get("target_nation", (n + 1) % self.num_nations))
+            if target == n or not (0 <= target < self.num_nations):
+                target = (n + 1) % self.num_nations
+            if self.at_war[n, target]:
+                return {"ok": False, "msg": f"Blocked: at war with {self.configs[target].name}!"}
+            qty = min(float(self.inv[p, g]), 2.0)
+            if qty < 0.25:
+                return {"ok": False, "msg": f"Need at least 0.25 {GOOD_NAMES[g]} to export."}
+            tariff = 0.02 if self.trade_pact[n, target] else 0.08
+            foreign_val = qty * float(self.prices[target, g]) * (1.0 - tariff - TRANSPORT_COST)
+            pay_foreign = min(foreign_val, float(self.treasury[target]) * 0.05)
+            if pay_foreign < 0.5:
+                return {"ok": False, "msg": f"{self.configs[target].name} lacks treasury liquidity."}
+            # FX conversion into player's local currency (conserving both nations' base money ledgers!)
+            self.inv[p, g] -= qty
+            self.treasury[target] -= pay_foreign
+            self.base_money_ledger[target] -= pay_foreign
+            local_rev = pay_foreign * (self.fx_rate[target] / max(self.fx_rate[n], EPS))
+            self.cash[p] += local_rev
+            self.base_money_ledger[n] += local_rev
+            self.trade_vol_cum[n] += local_rev
+            self.trade_vol_cum[target] += pay_foreign
+            msg = f"Exported {qty:.1f} {GOOD_ICONS[g]} to {self.configs[target].name} for +{local_rev:.1f}!"
             self.player_log.append(msg)
             return {"ok": True, "msg": msg}
 
@@ -362,7 +525,7 @@ class BalancedNationSim:
             self.cash[p] -= amt
             self.bank_reserves[n] += amt
             self.deposits[p] += amt
-            kind = "Mudarabah investment account" if cfg.finance == "islamic" else "interest savings account"
+            kind = "Mudarabah account" if cfg.finance == "islamic" else "interest savings"
             msg = f"Deposited {amt:.1f} into {kind}."
             self.player_log.append(msg)
             return {"ok": True, "msg": msg}
@@ -379,10 +542,9 @@ class BalancedNationSim:
             return {"ok": True, "msg": msg}
 
         if action == "borrow":
-            amt = float(params.get("amount", max(40.0, self.price_food[n] * 8.0)))
+            amt = float(params.get("amount", max(40.0, float(self.prices[n, G_GRAIN]) * 8.0)))
             if cfg.finance == "islamic":
-                # Musharakah partnership: requires matching 30% skin-in-the-game & caps total active equity
-                max_eq = self.price_food[n] * 25.0
+                max_eq = float(self.prices[n, G_GRAIN]) * 22.0
                 if self.equity[p] >= max_eq:
                     return {"ok": False, "msg": "Already running a full-size Musharakah venture."}
                 avail = min(amt, max_eq - self.equity[p], self.bank_reserves[n] * 0.06)
@@ -391,11 +553,10 @@ class BalancedNationSim:
                 self.bank_reserves[n] -= avail
                 self.cash[p] += avail
                 self.equity[p] += avail
-                msg = f"Started Musharakah partnership ({avail:.1f}, 0% interest, profit/loss shared)."
+                msg = f"Started Musharakah partnership ({avail:.1f}, 0% interest, P&L shared)."
                 self.player_log.append(msg)
                 return {"ok": True, "msg": msg}
             else:
-                # Fractional-reserve interest loan (creates deposit!)
                 total_dep = float(np.sum(self.deposits[self._nation_mask(n)]))
                 max_new = max(0.0, self.bank_reserves[n] / RESERVE_RATIO - total_dep)
                 avail = min(amt, max_new * 0.25)
@@ -404,9 +565,8 @@ class BalancedNationSim:
                 self.deposits[p] += avail
                 self.debt[p] += avail
                 self.bank_loans[n] += avail
-                self.tools[p] += 1.5
-                self.skill[p] = min(2.5, self.skill[p] + 0.05)
-                msg = f"Took fractional-reserve loan of {avail:.1f} at {(self.policy_rate[n] + 0.025) * 100:.1f}% APR (+1.5 tools)."
+                self.inv[p, G_TOOLS] += 1.0
+                msg = f"Took fractional-reserve loan of {avail:.1f} at {(self.policy_rate[n] + 0.025) * 100:.1f}% APR."
                 self.player_log.append(msg)
                 return {"ok": True, "msg": msg}
 
@@ -417,7 +577,7 @@ class BalancedNationSim:
                     self.deposits[p] -= pay
                     self.debt[p] -= pay
                     self.bank_loans[n] = max(0.0, self.bank_loans[n] - pay)
-                    msg = f"Repaid {pay:.1f} loan principal from deposits."
+                    msg = f"Repaid {pay:.1f} principal from deposits."
                     self.player_log.append(msg)
                     return {"ok": True, "msg": msg}
                 pay_c = min(self.debt[p], self.cash[p])
@@ -426,13 +586,13 @@ class BalancedNationSim:
                     self.bank_reserves[n] += pay_c
                     self.debt[p] -= pay_c
                     self.bank_loans[n] = max(0.0, self.bank_loans[n] - pay_c)
-                    msg = f"Repaid {pay_c:.1f} loan principal in cash."
+                    msg = f"Repaid {pay_c:.1f} principal in cash."
                     self.player_log.append(msg)
                     return {"ok": True, "msg": msg}
             return {"ok": False, "msg": "No debt to repay or insufficient funds."}
 
         if action == "charity":
-            amt = min(self.cash[p] * 0.2, float(params.get("amount", max(15.0, self.price_food[n] * 3.0))))
+            amt = min(self.cash[p] * 0.2, float(params.get("amount", max(15.0, float(self.prices[n, G_GRAIN]) * 3.0))))
             if amt < 1.0 or self.cash[p] < amt:
                 return {"ok": False, "msg": "Not enough cash to give."}
             self.cash[p] -= amt
@@ -444,7 +604,7 @@ class BalancedNationSim:
                 label = "charity"
             self.charity_given[p] += amt
             self.trust[p] = min(1.0, self.trust[p] + 0.08)
-            msg = f"Gave {amt:.1f} to {label}. Trust rose to {self.trust[p]:.2f}."
+            msg = f"Gave {amt:.1f} to {label}. Trust {self.trust[p] * 100:.0f}%."
             self.player_log.append(msg)
             return {"ok": True, "msg": msg}
 
@@ -453,16 +613,14 @@ class BalancedNationSim:
                 msg = f"Blocked: Speculation (Gharar/Maysir) is banned in {cfg.name}."
                 self.player_log.append(msg)
                 return {"ok": False, "msg": msg}
-            stake = min(self.cash[p] * 0.3, 25.0)
+            stake = min(self.cash[p] * 0.25, max(20.0, float(self.prices[n, G_GRAIN]) * 4.0))
             if stake < 2.0:
                 return {"ok": False, "msg": "Not enough cash to speculate."}
-            # Zero-sum bet against market liquidity pool (treasury)
-            win = bool(self.rng.random() < 0.48)
-            if win:
+            if bool(self.rng.random() < 0.48):
                 gain = min(stake * 0.8, self.treasury[n] * 0.03)
                 self.treasury[n] -= gain
                 self.cash[p] += gain
-                msg = f"Speculation paid off: +{gain:.1f} cash!"
+                msg = f"Speculation won +{gain:.1f} cash!"
             else:
                 self.cash[p] -= stake * 0.5
                 self.treasury[n] += stake * 0.5
@@ -474,14 +632,11 @@ class BalancedNationSim:
             target = int(params.get("nation", (n + 1) % self.num_nations))
             if target == n or not (0 <= target < self.num_nations):
                 return {"ok": False, "msg": "Choose another nation to migrate to."}
-            # Convert/transfer citizen's cash across base money ledgers (1:1 commodity or FX-adjusted)
             carry = self.cash[p]
             self.base_money_ledger[n] -= carry
-            # FX conversion: adjust cash amount to target currency and credit target ledger
             converted = carry * (self.fx_rate[n] / max(self.fx_rate[target], EPS))
             self.cash[p] = converted
             self.base_money_ledger[target] += converted
-            # Close old local deposit into old nation's bank reserves before moving
             if self.deposits[p] > 0:
                 payout = min(self.deposits[p], self.bank_reserves[n])
                 self.deposits[p] = 0.0
@@ -499,8 +654,13 @@ class BalancedNationSim:
 
         return {"ok": False, "msg": f"Unknown action: {action}"}
 
+    @staticmethod
+    def _parse_good(name: Any) -> int:
+        s = str(name).lower()
+        return GOOD_NAMES.index(s) if s in GOOD_NAMES else G_GRAIN
+
     # ------------------------------------------------------------------
-    # Monthly Tick Simulation (vectorised NumPy)
+    # Monthly Tick Simulation (Vectorised NumPy)
     # ------------------------------------------------------------------
     def step(self, n_ticks: int = 1) -> None:
         for _ in range(int(n_ticks)):
@@ -513,174 +673,206 @@ class BalancedNationSim:
         N = self.num_nations
         is_year_end = (self.tick % 12 == 0)
 
-        # 1. Seeded symmetric world shocks (same shock hits all nations fairly!)
-        shock_food_mult = 1.0
-        shock_gold_mult = 1.0
+        # 1. Seeded symmetric world shocks
+        shock_harvest = 1.0
         shock_panic = False
         r_shock = float(self.rng.random())
         if r_shock < 0.015:
-            shock_food_mult = 0.65
-            self._log_event("shock", "Regional drought hits harvests across all nations.")
-        elif r_shock < 0.025:
-            shock_gold_mult = 2.0
-            self._log_event("shock", "Rich silver & gold veins discovered in the highlands.")
-        elif r_shock < 0.033:
+            shock_harvest = 0.65
+            self._log_event("shock", "Regional drought slows harvests across all nations.")
+        elif r_shock < 0.024:
             shock_panic = True
             self._log_event("shock", "Global credit jitters spark a financial panic.")
 
-        # 2. Per-nation production, market clearing, banking, and money law
+        # 2. Per-nation resource extraction, crafting, 7-good markets, banking & regrowth
         for n in range(N):
             cfg = self.configs[n]
-            m = self._nation_mask(n)
-            idx = np.flatnonzero(m)
+            idx = np.flatnonzero(self.nation == n)
             pop = idx.size
             if pop == 0:
                 continue
 
-            # Waqf public goods productivity bonus (Islamic nations with endowed Waqf)
-            waqf_bonus = 1.0 + min(0.12, self.waqf_pool[n] / max(self.initial_base_money[n] * 2.0, 1.0))
-
-            # Wartime mobilisation penalty
+            waqf_bonus = 1.0 + min(0.10, self.waqf_pool[n] / max(self.initial_base_money[n] * 2.0, 1.0))
             in_war = bool(np.any(self.at_war[n]))
-            war_prod_mult = 0.90 if in_war else 1.0
+            war_mult = 0.90 if in_war else 1.0
+            credit_boost = 1.0 + (0.08 if cfg.finance == "interest" and not shock_panic and self.bank_loans[n] > 10.0 else (-0.06 if cfg.finance == "interest" and shock_panic else 0.0))
 
-            # --- Production ---
-            jobs_n = self.job[idx]
-            skills_n = self.skill[idx] * self.health[idx] * waqf_bonus * war_prod_mult
+            roles = self.job[idx]
+            active_r = np.minimum(roles, NUM_ACTIVE_ROLES - 1)
+            eff_skill = self.trade_skill[idx, active_r] * (1.0 - self.retrain_penalty[idx]) * self.health[idx] * waqf_bonus * war_mult
+            tool_boost = 1.0 + 0.14 * np.minimum(self.inv[idx, G_TOOLS], 3.0)
 
-            is_farmer = (jobs_n == JOB_FARMER)
-            is_miner = (jobs_n == JOB_MINER)
-            is_smith = (jobs_n == JOB_SMITH)
-            is_merch = (jobs_n == JOB_MERCHANT)
-            is_banker = (jobs_n == JOB_BANKER)
+            # Decay retraining penalty & award practice XP in active trade
+            self.retrain_penalty[idx] = np.maximum(0.0, self.retrain_penalty[idx] - 0.12)
+            active_mask = roles < NUM_ACTIVE_ROLES
+            if np.any(active_mask):
+                a_idx = idx[active_mask]
+                a_r = roles[active_mask]
+                self.trade_skill[a_idx, a_r] = np.minimum(2.0, self.trade_skill[a_idx, a_r] + 0.008)
 
-            tool_boost = 1.0 + 0.15 * np.minimum(self.tools[idx], 3.0)
-            credit_boost = 1.0 + (0.14 if cfg.finance == 'interest' and not shock_panic and self.bank_loans[n] > 10.0 else (-0.06 if cfg.finance == 'interest' and shock_panic else 0.0))
-            food_prod = np.where(is_farmer, 2.30 * skills_n * tool_boost * shock_food_mult * credit_boost, 0.0)
-            tools_prod = np.where(is_smith, 1.85 * skills_n * credit_boost, 0.0)
-            # Subsistence foraging floor for unemployed/destitute (prevents starvation death spiral)
-            forage = np.where(jobs_n == JOB_UNEMPLOYED, 0.55, 0.0)
+            # --- Finite Resource Extraction (strict stock-flow!) ---
+            def _extract_group(role_id: int, res_id: int, good_id: int, rate: float, mult: float = 1.0) -> float:
+                m_r = (roles == role_id)
+                if not np.any(m_r):
+                    return 0.0
+                r_idx = idx[m_r]
+                desired = rate * eff_skill[m_r] * tool_boost[m_r] * mult
+                tot_des = float(np.sum(desired))
+                if tot_des <= EPS:
+                    return 0.0
+                # Scarcity yield curve: as stock falls below 25% of initial, extraction slows naturally
+                avail_frac = min(1.0, float(self.res_stock[n, res_id]) / max(float(self.res_initial[n, res_id]) * 0.25, 1.0))
+                cap_des = tot_des * (0.25 + 0.75 * avail_frac)
+                actual_tot = self._extract_resource(n, res_id, cap_des)
+                if actual_tot > EPS:
+                    self.inv[r_idx, good_id] += desired * (actual_tot / tot_des)
+                return actual_tot
 
-            self.food[idx] += food_prod + forage
-            self.tools[idx] += tools_prod
+            farm_ext = _extract_group(ROLE_FARMER, RES_FARMLAND, G_GRAIN, 2.85, shock_harvest)
+            wood_ext = _extract_group(ROLE_WOODCUTTER, RES_FOREST, G_WOOD, 2.30, 1.0)
+            _extract_group(ROLE_QUARRYMAN, RES_QUARRY, G_STONE, 1.80, 1.0)
+            _extract_group(ROLE_MINER, RES_IRON, G_IRON, 1.70, 1.0)
+            weave_ext = _extract_group(ROLE_WEAVER, RES_FARMLAND, G_CLOTH, 1.45, shock_harvest)
+            spice_ext = _extract_group(ROLE_MERCHANT, RES_SPICE, G_SPICES, 0.75, shock_harvest)
 
-            # --- Mining & Minting (Commodity money creation) ---
-            if cfg.money == "commodity":
-                # Miners mine gold/silver -> minted into coins (2% seigniorage to treasury)
-                mined = np.where(is_miner, 0.25 * skills_n * shock_gold_mult, 0.0)
-                total_mined = float(np.sum(mined))
-                if total_mined > 0.0:
-                    seigniorage = total_mined * 0.02
-                    self.cash[idx] += mined * 0.98
-                    self.treasury[n] += seigniorage
-                    self.base_money_ledger[n] += total_mined
-                    self.money_created_cum[n] += total_mined
-            else:
-                # Fiat nations: miners still mine industrial ore -> paid from treasury/market
-                ore_pay = np.where(is_miner, 1.5 * self.price_food[n] * skills_n, 0.0)
-                tot_ore = float(np.sum(ore_pay))
-                avail = min(tot_ore, self.treasury[n] * 0.08)
-                if tot_ore > EPS and avail > 0.0:
-                    self.cash[idx] += ore_pay * (avail / tot_ore)
-                    self.treasury[n] -= avail
+            # Subsistence foraging floor for unemployed (prevents starvation extinction)
+            unemp_m = (roles == ROLE_UNEMPLOYED)
+            if np.any(unemp_m):
+                self.inv[idx[unemp_m], G_GRAIN] += 0.55
 
-            # --- Local Goods Market (Food & Tools) ---
-            # Consumption need: 1.0 food per citizen per month
-            need_food = np.maximum(0.0, 1.05 - self.food[idx])
-            surplus_food = np.maximum(0.0, self.food[idx] - 1.5)
-            total_demand_f = float(np.sum(need_food))
-            total_supply_f = float(np.sum(surplus_food))
+            # --- Crafting Recipe: Smiths turn 1 Iron + 1 Wood -> 2.0 Tools ---
+            smith_m = (roles == ROLE_SMITH)
+            if np.any(smith_m):
+                s_idx = idx[smith_m]
+                batches = np.minimum(self.inv[s_idx, G_IRON], self.inv[s_idx, G_WOOD])
+                batches = np.minimum(batches, 1.4 * eff_skill[smith_m] * credit_boost)
+                self.inv[s_idx, G_IRON] -= batches
+                self.inv[s_idx, G_WOOD] -= batches
+                self.inv[s_idx, G_TOOLS] += batches * 2.1
 
-            # Damped log-price update (prevents cobweb oscillation!)
+            # --- Precious Metal Minting (Commodity money from finite RES_GOLD vein!) ---
+            miner_m = (roles == ROLE_MINER)
+            if cfg.money == "commodity" and np.any(miner_m):
+                m_idx = idx[miner_m]
+                des_g = 0.08 * eff_skill[miner_m]
+                tot_dg = float(np.sum(des_g))
+                actual_g = self._extract_resource(n, RES_GOLD, tot_dg)
+                if actual_g > EPS and tot_dg > EPS:
+                    # 1 unit gold ore -> 1.0 currency coin (2% minting fee to treasury)
+                    self.cash[m_idx] += des_g * (actual_g / tot_dg) * 0.98
+                    self.treasury[n] += actual_g * 0.02
+                    self.base_money_ledger[n] += actual_g
+                    self.money_created_cum[n] += actual_g
+
+            # --- Renewable Resource Logistic Regrowth & Overharvest Degradation ---
+            # Farmland, Forest, Spice Groves regenerate logistically toward res_cap;
+            # overharvesting (>8% of stock in one month) slightly degrades carrying capacity!
+            for r_id, ext_amt, r_rate in (
+                (RES_FARMLAND, farm_ext + weave_ext, 0.065),
+                (RES_FOREST, wood_ext, 0.045),
+                (RES_SPICE, spice_ext, 0.035),
+            ):
+                stock = float(self.res_stock[n, r_id])
+                cap = float(self.res_cap[n, r_id])
+                if stock > EPS and ext_amt > stock * 0.08:
+                    # Overuse degrades carrying capacity gently (down to floor of 35% of initial)
+                    self.res_cap[n, r_id] = max(float(self.res_initial[n, r_id]) * 0.35, cap * 0.996)
+                    cap = float(self.res_cap[n, r_id])
+                if cap > EPS:
+                    # Logistic regrowth + tiny recovery floor so renewables never permanently hit 0
+                    regrow = r_rate * max(stock, cap * 0.05) * max(0.0, 1.0 - stock / cap)
+                    if regrow > 0.0:
+                        self.res_stock[n, r_id] += regrow
+                        self.res_ledger[n, r_id] += regrow
+
+            # --- Clear All 7 Local Goods Markets (Quantity-Theory anchored damped log-prices) ---
             m2_pc = (float(np.sum(self.cash[idx])) + float(np.sum(self.deposits[idx]))) / max(pop, 1)
-            target_pf = 5.0 * max(0.35, m2_pc / INITIAL_CASH_PER_NPC)
-            anchor_f = 0.08 * math.log(max(target_pf / max(self.price_food[n], EPS), 0.1))
-            excess_f = (total_demand_f - total_supply_f) / (total_supply_f + pop * 0.35 + EPS)
-            self.price_food[n] = float(
-                np.clip(self.price_food[n] * math.exp(max(-0.08, min(0.08, 0.10 * excess_f + anchor_f))), 1.0, 500.0)
-            )
+            merch_idx = idx[roles == ROLE_MERCHANT]
+            self.gdp_month[n] = 0.0
 
-            # Clear food market (zero-sum cash transfer between buyers and sellers!)
-            traded_f = min(total_demand_f, total_supply_f)
-            if traded_f > EPS:
-                pf = self.price_food[n]
-                # Buyers pay with cash first, then bank deposits (zero-sum transfer to sellers!)
-                buy_share = need_food / (total_demand_f + EPS)
-                desired_qty = buy_share * traded_f
-                spending_power = self.cash[idx] + self.deposits[idx]
-                affordable_qty = np.minimum(desired_qty, spending_power / (pf + EPS))
-                actual_traded = float(np.sum(affordable_qty))
-                if actual_traded > EPS:
-                    cost = affordable_qty * pf
-                    pay_cash = np.minimum(self.cash[idx], cost)
-                    pay_dep = cost - pay_cash
-                    self.cash[idx] -= pay_cash
-                    self.deposits[idx] -= pay_dep
-                    self.food[idx] += affordable_qty
-                    sell_share = surplus_food / (total_supply_f + EPS)
-                    self.food[idx] -= sell_share * actual_traded
-                    tot_pc = float(np.sum(pay_cash))
-                    tot_pd = float(np.sum(pay_dep))
-                    # Merchants earn 10% trade facilitation fee on goods cleared (zero-sum!)
-                    merch_idx = idx[is_merch]
-                    if merch_idx.size > 0:
-                        m_fee_c = tot_pc * 0.14
-                        m_fee_d = tot_pd * 0.14
-                        self.cash[merch_idx] += m_fee_c / merch_idx.size
-                        self.deposits[merch_idx] += m_fee_d / merch_idx.size
-                        tot_pc -= m_fee_c
-                        tot_pd -= m_fee_d
-                    self.cash[idx] += sell_share * tot_pc
-                    self.deposits[idx] += sell_share * tot_pd
-                    self.gdp_month[n] = actual_traded * pf
-                else:
-                    self.gdp_month[n] = 0.0
-            else:
-                self.gdp_month[n] = 0.0
+            # Desired target stocks per citizen for each of the 7 goods
+            # Smiths want Iron & Wood for crafting; everyone wants Grain, Cloth, Tools, Shelter(Wood+Stone), Spices
+            targets = np.full((pop, NUM_GOODS), 0.0, dtype=np.float64)
+            w_units = np.minimum(15.0, (self.cash[idx] + self.deposits[idx]) / max(float(self.prices[n, G_GRAIN]) * 10.0, 1.0))
+            targets[:, G_GRAIN] = 1.15 + 0.04 * w_units
+            targets[:, G_WOOD] = np.where(smith_m, 2.4, 0.85 + 0.12 * w_units)
+            targets[:, G_STONE] = 0.65 + 0.10 * w_units
+            targets[:, G_IRON] = np.where(smith_m, 2.4, 0.20)
+            targets[:, G_CLOTH] = 0.75 + 0.12 * w_units
+            targets[:, G_TOOLS] = 1.35 + 0.06 * w_units
+            targets[:, G_SPICES] = 0.45 + 0.18 * w_units
 
-            # Clear tools market (farmers/miners buy tools from smiths)
-            need_t = np.where(self.tools[idx] < 2.0, 0.55, 0.28)
-            surplus_t = np.maximum(0.0, self.tools[idx] - 1.0)
-            dem_t = float(np.sum(need_t))
-            sup_t = float(np.sum(surplus_t))
-            target_pt = 12.0 * max(0.35, m2_pc / INITIAL_CASH_PER_NPC)
-            anchor_t = 0.08 * math.log(max(target_pt / max(self.price_tools[n], EPS), 0.1))
-            excess_t = (dem_t - sup_t) / (sup_t + pop * 0.15 + EPS)
-            self.price_tools[n] = float(
-                np.clip(self.price_tools[n] * math.exp(max(-0.08, min(0.08, 0.10 * excess_t + anchor_t))), 2.0, 1000.0)
-            )
-            traded_t = min(dem_t, sup_t)
-            if traded_t > EPS:
-                pt = self.price_tools[n]
-                spend_t = (self.cash[idx] + self.deposits[idx]) * 0.5
-                buy_q = np.minimum((need_t / (dem_t + EPS)) * traded_t, spend_t / (pt + EPS))
-                act_t = float(np.sum(buy_q))
-                if act_t > EPS:
-                    cost_t = buy_q * pt
-                    pc_t = np.minimum(self.cash[idx], cost_t)
-                    pd_t = cost_t - pc_t
-                    self.cash[idx] -= pc_t
-                    self.deposits[idx] -= pd_t
-                    self.tools[idx] += buy_q
-                    sell_s = surplus_t / (sup_t + EPS)
-                    self.tools[idx] -= sell_s * act_t
-                    self.cash[idx] += sell_s * float(np.sum(pc_t))
-                    self.deposits[idx] += sell_s * float(np.sum(pd_t))
-                    self.gdp_month[n] += act_t * pt
+            surplus_thresh = np.array([1.4, 1.0, 0.6, 0.8, 0.7, 1.4, 0.4], dtype=np.float64)
 
-            # Tool wear & food consumption
-            self.tools[idx] = np.maximum(0.0, self.tools[idx] - 0.28)
-            fed = self.food[idx] >= 0.85
-            self.food[idx] = np.maximum(0.0, self.food[idx] - 0.95)
-            # Perishable food spoilage above 3.0 units (prevents infinite granary deflation)
-            excess_store = np.maximum(0.0, self.food[idx] - 3.0)
-            self.food[idx] -= excess_store * 0.22
-            self.health[idx] = np.clip(np.where(fed, self.health[idx] + 0.03, self.health[idx] - 0.06), 0.4, 1.0)
+            for g in range(NUM_GOODS):
+                need = np.maximum(0.0, targets[:, g] - self.inv[idx, g])
+                surp = np.maximum(0.0, self.inv[idx, g] - surplus_thresh[g])
+                tot_d = float(np.sum(need))
+                tot_s = float(np.sum(surp))
 
-            # Bankers earn a modest service wage from bank reserves (zero-sum!)
-            banker_idx = idx[is_banker]
+                target_p = float(BASE_PRICES[g]) * max(0.35, m2_pc / INITIAL_CASH_PER_NPC)
+                anchor = 0.12 * math.log(max(target_p / max(float(self.prices[n, g]), EPS), 0.1))
+                excess = (tot_d - tot_s) / (tot_s + pop * 0.30 + EPS)
+                p_lo = max(0.8, target_p * 0.45)
+                p_hi = min(800.0, target_p * 2.40)
+                self.prices[n, g] = float(
+                    np.clip(self.prices[n, g] * math.exp(max(-0.08, min(0.08, 0.09 * excess + anchor))), p_lo, p_hi)
+                )
+
+                # Price-elastic demand: households substitute/conserve when a good is dear
+                pg = float(self.prices[n, g])
+                elast = (target_p / max(pg, EPS)) ** 0.55
+                need_e = need * min(1.3, max(0.35, elast))
+                tot_de = float(np.sum(need_e))
+                traded = min(tot_de, tot_s)
+                if traded > EPS:
+                    des_q = (need_e / (tot_de + EPS)) * traded
+                    bud_frac = 0.30 if g == G_GRAIN else 0.16
+                    spend_pow = (self.cash[idx] + self.deposits[idx]) * bud_frac
+                    act_q = np.minimum(des_q, spend_pow / (pg + EPS))
+                    act_tot = float(np.sum(act_q))
+                    if act_tot > EPS:
+                        cost = act_q * pg
+                        pc = np.minimum(self.cash[idx], cost)
+                        pd = cost - pc
+                        self.cash[idx] -= pc
+                        self.deposits[idx] -= pd
+                        self.inv[idx, g] += act_q
+                        sell_s = surp / (tot_s + EPS)
+                        self.inv[idx, g] -= sell_s * act_tot
+                        tot_pc = float(np.sum(pc))
+                        tot_pd = float(np.sum(pd))
+                        if merch_idx.size > 0:
+                            # Merchants earn 8% market facilitation fee (zero-sum!)
+                            mc, md = tot_pc * 0.08, tot_pd * 0.08
+                            self.cash[merch_idx] += mc / merch_idx.size
+                            self.deposits[merch_idx] += md / merch_idx.size
+                            tot_pc -= mc
+                            tot_pd -= md
+                        self.cash[idx] += sell_s * tot_pc
+                        self.deposits[idx] += sell_s * tot_pd
+                        self.gdp_month[n] += act_tot * pg
+
+            # --- Consumption, Upkeep & Spoilage (sinks for all 7 goods!) ---
+            fed = self.inv[idx, G_GRAIN] >= 0.85
+            has_spice = self.inv[idx, G_SPICES] >= 0.08
+            self.inv[idx, G_GRAIN] = np.maximum(0.0, self.inv[idx, G_GRAIN] - 0.92)
+            # Grain spoilage above 3.0
+            self.inv[idx, G_GRAIN] -= np.maximum(0.0, self.inv[idx, G_GRAIN] - 3.0) * 0.20
+            # Shelter / fuel / cloth / tool / spice consumption
+            self.inv[idx, G_WOOD] = np.maximum(0.0, self.inv[idx, G_WOOD] - (0.34 + 0.04 * w_units))
+            self.inv[idx, G_STONE] = np.maximum(0.0, self.inv[idx, G_STONE] - (0.24 + 0.03 * w_units))
+            self.inv[idx, G_CLOTH] = np.maximum(0.0, self.inv[idx, G_CLOTH] - (0.30 + 0.04 * w_units))
+            self.inv[idx, G_TOOLS] = np.maximum(0.0, self.inv[idx, G_TOOLS] - 0.24)
+            self.inv[idx, G_SPICES] = np.maximum(0.0, self.inv[idx, G_SPICES] - (0.16 + 0.06 * w_units))
+
+            self.health[idx] = np.clip(np.where(fed, self.health[idx] + 0.03, self.health[idx] - 0.05), 0.45, 1.0)
+            self.trust[idx] = np.clip(np.where(has_spice, self.trust[idx] + 0.005, self.trust[idx]), 0.1, 1.0)
+
+            # Bankers earn service fee from bank reserves (zero-sum!)
+            banker_idx = idx[roles == ROLE_BANKER]
             if banker_idx.size > 0 and self.bank_reserves[n] > 10.0:
-                b_wage = min(self.bank_reserves[n] * 0.015, banker_idx.size * self.price_food[n] * 1.4)
+                b_wage = min(self.bank_reserves[n] * 0.015, banker_idx.size * float(self.prices[n, G_GRAIN]) * 1.3)
                 self.bank_reserves[n] -= b_wage
                 self.cash[banker_idx] += b_wage / banker_idx.size
 
@@ -690,53 +882,49 @@ class BalancedNationSim:
             else:
                 self._step_interest_finance(n, idx, shock_panic)
 
-            # --- Speculation (Interest nations only; banned in Islamic!) ---
+            # Speculation (Interest nations only; banned in Islamic!)
             if cfg.finance == "interest":
-                spec_mask = (idx != self.player_idx) & is_merch & (self.cash[idx] > self.price_food[n] * 6.0)
-                if np.any(spec_mask):
-                    # Zero-sum speculative redistribution among merchants (adds wealth dispersion & price noise)
-                    spec_idx = idx[spec_mask]
-                    if spec_idx.size >= 2:
-                        bets = self.cash[spec_idx] * 0.06
-                        weights = self.rng.exponential(1.0, size=spec_idx.size)
-                        weights /= float(np.sum(weights))
-                        pool = float(np.sum(bets))
-                        self.cash[spec_idx] = self.cash[spec_idx] - bets + weights * pool
-                        # Slight price volatility from speculation
-                        self.price_food[n] = float(np.clip(self.price_food[n] * (1.0 + self.rng.normal(0.0, 0.015)), 1.0, 200.0))
+                spec_m = (idx != self.player_idx) & (roles == ROLE_MERCHANT) & (self.cash[idx] > float(self.prices[n, G_GRAIN]) * 6.0)
+                if np.any(spec_m):
+                    s_i = idx[spec_m]
+                    if s_i.size >= 2:
+                        bets = self.cash[s_i] * 0.05
+                        w = self.rng.exponential(1.0, size=s_i.size)
+                        w /= float(np.sum(w))
+                        self.cash[s_i] = self.cash[s_i] - bets + w * float(np.sum(bets))
 
-            # --- Monthly Welfare / Zakat Aid to poorest citizens ---
-            poor_thresh = self.price_food[n] * (8.0 if cfg.finance == "islamic" else 4.0)
-            poor_mask = (self.cash[idx] + self.deposits[idx] < poor_thresh) | (self.food[idx] < 0.6)
-            poor_idx = idx[poor_mask]
+            # Monthly Welfare / Zakat Aid (IDENTICAL payout rule for both systems — neutral!)
+            poor_thresh = float(self.prices[n, G_GRAIN]) * 5.0
+            poor_m = (self.cash[idx] + self.deposits[idx] < poor_thresh) | (self.inv[idx, G_GRAIN] < 0.6)
+            poor_idx = idx[poor_m]
             if poor_idx.size > 0 and self.welfare_pool[n] > 1.0:
-                share = 0.55 if cfg.finance == "islamic" else 0.35
-                payout = min(self.welfare_pool[n] * share, poor_idx.size * self.price_food[n] * 2.5)
+                payout = min(self.welfare_pool[n] * 0.40, poor_idx.size * float(self.prices[n, G_GRAIN]) * 1.8)
                 self.welfare_pool[n] -= payout
                 self.cash[poor_idx] += payout / poor_idx.size
 
-            # --- Job Switching (prices & wages guide labour allocation) ---
+            # Quarterly Market-Driven Trade Specialisation (with retraining cost!)
             if self.tick % 3 == 0:
-                self._rebalance_jobs(n, idx)
+                self._rebalance_trades(n, idx)
 
-            # Track GDP & CPI
+            # Update GDP & CPI (weighted basket of all 7 goods)
             self.gdp_year_acc[n] += self.gdp_month[n]
-            self.cpi[n] = (0.7 * (self.price_food[n] / 5.0)) + (0.3 * (self.price_tools[n] / 12.0))
+            basket_w = np.array([0.35, 0.12, 0.08, 0.10, 0.12, 0.15, 0.08], dtype=np.float64)
+            self.cpi[n] = float(np.sum(basket_w * (self.prices[n] / BASE_PRICES)))
 
-        # 3. Inter-nation Merchant Trade & FX Rates
+        # 3. Cross-Border Comparative-Advantage Trade across all 7 goods!
         if N > 1:
             self._step_international_trade()
 
-        # 4. Wartime monthly battles & weariness
+        # 4. Wars & Peace Treaties (with resource capture!)
         if self.wars_enabled:
             self._step_wars()
 
-        # 5. Yearly Settlement (every 12 ticks: Zakat / Tax, Central Bank fiat issuance, Ageing, Diplomacy)
+        # 5. Yearly Settlement (Zakat/Tax, Fiat issuance, Ageing/Apprenticeship, Diplomacy)
         if is_year_end:
             self._step_yearly_settlement()
             self._record_history()
 
-        # Update LOD pixel positions (gentle town wander for non-player NPCs)
+        # Gentle pixel-map wander for non-player NPCs
         dx = self.rng.uniform(-0.35, 0.35, size=self.n_agents)
         dy = self.rng.uniform(-0.35, 0.35, size=self.n_agents)
         dx[self.player_idx] = 0.0
@@ -744,219 +932,233 @@ class BalancedNationSim:
         self.pos_x = np.clip(self.pos_x + dx, 1.5, 18.5)
         self.pos_y = np.clip(self.pos_y + dy, 1.5, 12.5)
 
+    def _rebalance_trades(self, n: int, idx: np.ndarray) -> None:
+        """NPCs specialise in high-return local trades (prices * resource availability) with retraining friction."""
+        non_p = idx[idx != self.player_idx]
+        if non_p.size == 0:
+            return
+        # Expected net marginal value per trade (incorporating input costs, local resource abundance, and crowding!)
+        # Endowment factor compares this nation's current stock against average baseline per NPC
+        base_npc = np.array([100.0, 120.0, 220.0, 220.0, 80.0, 180.0], dtype=np.float64) * max(idx.size, 1)
+        res_abund = np.clip(self.res_stock[n] / np.maximum(base_npc, 1.0), 0.05, 2.0)
+        counts = np.bincount(self.job[idx], minlength=len(ROLE_NAMES))[:NUM_ACTIVE_ROLES].astype(np.float64)
+        shares = counts / max(idx.size, 1)
+        # Net margin for smithing subtracts Iron + Wood input cost
+        smith_margin = max(0.5, 2.0 * float(self.prices[n, G_TOOLS]) - float(self.prices[n, G_IRON]) - float(self.prices[n, G_WOOD]))
+        raw_val = np.array([
+            float(self.prices[n, G_GRAIN]) * 2.4 * res_abund[RES_FARMLAND],
+            float(self.prices[n, G_WOOD]) * 2.0 * res_abund[RES_FOREST],
+            float(self.prices[n, G_STONE]) * 1.5 * res_abund[RES_QUARRY],
+            float(self.prices[n, G_IRON]) * 1.5 * res_abund[RES_IRON],
+            float(self.prices[n, G_CLOTH]) * 1.3 * res_abund[RES_FARMLAND],
+            smith_margin * 0.75 * min(res_abund[RES_IRON], res_abund[RES_FOREST]),
+            float(self.prices[n, G_SPICES]) * 0.8 * res_abund[RES_SPICE] + float(self.prices[n, G_GRAIN]) * 1.0,
+            float(self.prices[n, G_GRAIN]) * 0.9,
+        ], dtype=np.float64)
+        # Crowding / market-share denominator prevents 95% of citizens piling into one trade!
+        role_val = raw_val / (0.12 + shares * 1.6)
+
+        best_r = int(np.argmax(role_val))
+        # Unemployed take the best trade
+        unemp = non_p[self.job[non_p] == ROLE_UNEMPLOYED]
+        if unemp.size > 0:
+            self.job[unemp] = best_r
+            self.retrain_penalty[unemp] = 0.20
+
+        # Up to 6% of non-player workers switch if their trade pays <75% of best_r (retraining cost!)
+        cur_r = np.minimum(self.job[non_p], NUM_ACTIVE_ROLES - 1)
+        cur_v = role_val[cur_r] * self.trade_skill[non_p, cur_r]
+        best_v = role_val[best_r] * self.trade_skill[non_p, best_r]
+        wants = non_p[best_v > cur_v * 1.28]
+        if wants.size > 0:
+            k = max(1, int(non_p.size * 0.06))
+            switchers = wants[:k]
+            fee = np.minimum(self.cash[switchers] * 0.15, float(self.prices[n, G_GRAIN]) * RETRAIN_COST_MULT)
+            self.cash[switchers] -= fee
+            self.treasury[n] += float(np.sum(fee))
+            self.job[switchers] = best_r
+            self.retrain_penalty[switchers] = 0.25
+
+        # Safety floor: keep at least 22% farmers so no nation starves itself
+        min_farm = max(2, int(idx.size * 0.22))
+        n_farm = int(np.sum(self.job[idx] == ROLE_FARMER))
+        if n_farm < min_farm:
+            cands = non_p[self.job[non_p] != ROLE_FARMER]
+            if cands.size > 0:
+                self.job[cands[: min(cands.size, min_farm - n_farm)]] = ROLE_FARMER
+
     def _step_islamic_finance(self, n: int, idx: np.ndarray, shock_panic: bool) -> None:
-        """Full-reserve Mudarabah/Musharakah profit-and-loss sharing; 0% riba."""
-        # Savers with excess cash deposit into Mudarabah investment pool (100% reserve)
-        rich = self.cash[idx] > self.price_food[n] * 14.0
+        pf = float(self.prices[n, G_GRAIN])
+        rich = self.cash[idx] > pf * 14.0
         if np.any(rich):
             r_idx = idx[rich]
-            dep = (self.cash[r_idx] - self.price_food[n] * 14.0) * 0.12
+            dep = (self.cash[r_idx] - pf * 14.0) * 0.12
             self.cash[r_idx] -= dep
             self.deposits[r_idx] += dep
             self.bank_reserves[n] += float(np.sum(dep))
 
-        # Bank funds real ventures (Musharakah) strictly from available reserves (NO money creation!)
-        entrepreneurs = (self.job[idx] == JOB_SMITH) | (self.job[idx] == JOB_MERCHANT)
-        e_idx = idx[entrepreneurs]
+        ent = (self.job[idx] == ROLE_SMITH) | (self.job[idx] == ROLE_MERCHANT)
+        e_idx = idx[ent]
         if e_idx.size > 0 and self.bank_reserves[n] > self.initial_base_money[n] * 0.12:
-            # Fund real ventures up to 10% of spare reserves
             spare = (self.bank_reserves[n] - self.initial_base_money[n] * 0.12) * 0.15
             if spare > 1.0:
-                per_e = spare / e_idx.size
                 self.bank_reserves[n] -= spare
-                self.cash[e_idx] += per_e
-                self.equity[e_idx] += per_e
+                self.cash[e_idx] += spare / e_idx.size
+                self.equity[e_idx] += spare / e_idx.size
 
-        # Venture profit/loss settlement (real return depends on economy & shocks)
         has_eq = self.equity[idx] > 1.0
         if np.any(has_eq):
             eq_idx = idx[has_eq]
             if shock_panic:
-                # Loss-sharing: financier shares the loss! Entrepreneur is NOT crushed by debt!
                 loss = self.equity[eq_idx] * 0.05
                 self.equity[eq_idx] -= loss
-                # Reduce investor deposit claims proportionally (real asset value fell)
                 tot_dep = float(np.sum(self.deposits[idx]))
                 if tot_dep > EPS:
                     trim = min(float(np.sum(loss)), tot_dep * 0.06)
                     self.deposits[idx] -= self.deposits[idx] * (trim / tot_dep)
             else:
-                # Profitable venture: entrepreneur pays 40% profit share back to bank reserves -> depositors
-                profit_share = np.minimum(self.cash[eq_idx] * 0.08, self.equity[eq_idx] * 0.025)
+                ps = np.minimum(self.cash[eq_idx] * 0.08, self.equity[eq_idx] * 0.025)
                 self.equity[eq_idx] *= 0.985
-                tot_p = float(np.sum(profit_share))
+                tot_p = float(np.sum(ps))
                 if tot_p > EPS:
-                    self.cash[eq_idx] -= profit_share
+                    self.cash[eq_idx] -= ps
                     self.bank_reserves[n] += tot_p
                     tot_dep = float(np.sum(self.deposits[idx]))
                     if tot_dep > EPS:
-                        # Credit depositors' investment accounts with actual realised profit
                         self.deposits[idx] += (self.deposits[idx] / tot_dep) * tot_p
 
-        # Withdrawals when citizens are low on cash (capped by actual reserves)
-        need_c = (self.cash[idx] < self.price_food[n] * 3.0) & (self.deposits[idx] > 1.0)
+        need_c = (self.cash[idx] < pf * 3.0) & (self.deposits[idx] > 1.0)
         if np.any(need_c):
             w_idx = idx[need_c]
-            want = np.minimum(self.deposits[w_idx], self.price_food[n] * 3.0 - self.cash[w_idx])
+            want = np.minimum(self.deposits[w_idx], pf * 3.0 - self.cash[w_idx])
             tot_w = float(np.sum(want))
             if tot_w > EPS and self.bank_reserves[n] > 0.0:
-                scale = min(1.0, (self.bank_reserves[n] * 0.8) / tot_w)
-                paid = want * scale
+                sc = min(1.0, (self.bank_reserves[n] * 0.8) / tot_w)
+                paid = want * sc
                 self.deposits[w_idx] -= paid
                 self.bank_reserves[n] -= float(np.sum(paid))
                 self.cash[w_idx] += paid
 
     def _step_interest_finance(self, n: int, idx: np.ndarray, shock_panic: bool) -> None:
-        """Modern fractional-reserve banking: loans create deposits, interest compounds."""
-        # 1. Savers deposit excess cash
-        rich = self.cash[idx] > self.price_food[n] * 12.0
+        pf = float(self.prices[n, G_GRAIN])
+        rich = self.cash[idx] > pf * 12.0
         if np.any(rich):
             r_idx = idx[rich]
-            dep = (self.cash[r_idx] - self.price_food[n] * 12.0) * 0.14
+            dep = (self.cash[r_idx] - pf * 12.0) * 0.14
             self.cash[r_idx] -= dep
             self.deposits[r_idx] += dep
             self.bank_reserves[n] += float(np.sum(dep))
 
-        # 2. Fractional-reserve lending (creates new bank deposits up to 1/RESERVE_RATIO!)
         tot_dep = float(np.sum(self.deposits[idx]))
-        max_deposits = self.bank_reserves[n] / RESERVE_RATIO
-        credit_headroom = max(0.0, (max_deposits - tot_dep) * (0.04 if shock_panic else 0.12))
-        borrowers = (idx != self.player_idx) & (self.cash[idx] < self.price_food[n] * 3.5) & (self.debt[idx] < self.price_food[n] * 12.0)
+        max_dep = self.bank_reserves[n] / RESERVE_RATIO
+        headroom = max(0.0, (max_dep - tot_dep) * (0.04 if shock_panic else 0.12))
+        borrowers = (idx != self.player_idx) & (self.cash[idx] < pf * 3.5) & (self.debt[idx] < pf * 12.0)
         b_idx = idx[borrowers]
-        if credit_headroom > 2.0 and b_idx.size > 0:
-            per_b = min(self.price_food[n] * 3.0, credit_headroom / b_idx.size)
+        if headroom > 2.0 and b_idx.size > 0:
+            per_b = min(pf * 3.0, headroom / b_idx.size)
             self.deposits[b_idx] += per_b
             self.debt[b_idx] += per_b
             self.bank_loans[n] += per_b * b_idx.size
 
-        # 3. Monthly deposit interest (fixed rate paid to depositors) & loan interest (compounding!)
-        r_month_loan = (self.policy_rate[n] + 0.025) / 12.0
-        r_month_dep = (self.policy_rate[n] * 0.55) / 12.0
-
-        # Depositors earn fixed interest (increases deposit claims)
-        dep_int = self.deposits[idx] * r_month_dep
-        # Cap deposit interest if bank has thin reserves
-        if float(np.sum(self.deposits[idx])) + float(np.sum(dep_int)) < max_deposits * 1.15:
+        r_loan = (self.policy_rate[n] + 0.025) / 12.0
+        r_dep = (self.policy_rate[n] * 0.55) / 12.0
+        dep_int = self.deposits[idx] * r_dep
+        if float(np.sum(self.deposits[idx])) + float(np.sum(dep_int)) < max_dep * 1.15:
             self.deposits[idx] += dep_int
 
-        # Borrowers owe monthly interest + principal repayment
-        has_debt = self.debt[idx] > 0.5
-        if np.any(has_debt):
-            d_idx = idx[has_debt]
-            interest_due = self.debt[d_idx] * r_month_loan
-            principal_due = self.debt[d_idx] * 0.03
-            total_due = interest_due + principal_due
-
-            # Pay from deposits first, then cash
-            from_dep = np.minimum(self.deposits[d_idx], total_due)
-            self.deposits[d_idx] -= from_dep
-            rem = total_due - from_dep
-
-            from_cash = np.minimum(self.cash[d_idx] * 0.5, rem)
-            self.cash[d_idx] -= from_cash
-            self.bank_reserves[n] += float(np.sum(from_cash))
-            paid_total = from_dep + from_cash
-
-            # Principal repaid destroys loan book; unpaid interest COMPOUNDS onto debt!
-            paid_principal = np.maximum(0.0, paid_total - interest_due)
-            unpaid_interest = np.maximum(0.0, interest_due - paid_total)
-            self.debt[d_idx] = np.maximum(0.0, self.debt[d_idx] - paid_principal + unpaid_interest)
+        has_d = self.debt[idx] > 0.5
+        if np.any(has_d):
+            d_idx = idx[has_d]
+            int_due = self.debt[d_idx] * r_loan
+            prin_due = self.debt[d_idx] * 0.03
+            tot_due = int_due + prin_due
+            from_d = np.minimum(self.deposits[d_idx], tot_due)
+            self.deposits[d_idx] -= from_d
+            rem = tot_due - from_d
+            from_c = np.minimum(self.cash[d_idx] * 0.5, rem)
+            self.cash[d_idx] -= from_c
+            self.bank_reserves[n] += float(np.sum(from_c))
+            paid = from_d + from_c
+            paid_p = np.maximum(0.0, paid - int_due)
+            unpaid_i = np.maximum(0.0, int_due - paid)
+            self.debt[d_idx] = np.maximum(0.0, self.debt[d_idx] - paid_p + unpaid_i)
             self.bank_loans[n] = max(0.0, float(np.sum(self.debt[idx])))
 
-            # Defaults: penalty & collateral (tools) seizure on extreme debt during shock
-            defaulting = (unpaid_interest > 0.5) & (self.debt[d_idx] > self.price_food[n] * 22.0)
-            if np.any(defaulting):
-                def_idx = d_idx[defaulting]
-                self.defaults_cum[n] += int(def_idx.size)
-                # Seize tools & write off 35% of uncollectible debt (orderly recapitalisation guard)
-                self.tools[def_idx] *= 0.5
-                self.debt[def_idx] *= 0.65
-                self.trust[def_idx] = np.maximum(0.1, self.trust[def_idx] - 0.1)
+            def_m = (unpaid_i > 0.5) & (self.debt[d_idx] > pf * 20.0)
+            if np.any(def_m):
+                df_i = d_idx[def_m]
+                self.defaults_cum[n] += int(df_i.size)
+                self.inv[df_i, G_TOOLS] *= 0.5
+                self.debt[df_i] *= 0.65
+                self.trust[df_i] = np.maximum(0.1, self.trust[df_i] - 0.1)
                 self.bank_loans[n] = max(0.0, float(np.sum(self.debt[idx])))
 
-        # 4. Withdrawals to cash (bounded by bank reserves)
-        need_c = (self.cash[idx] < self.price_food[n] * 3.0) & (self.deposits[idx] > 1.0)
+        need_c = (self.cash[idx] < pf * 3.0) & (self.deposits[idx] > 1.0)
         if np.any(need_c):
             w_idx = idx[need_c]
-            want = np.minimum(self.deposits[w_idx], self.price_food[n] * 3.0 - self.cash[w_idx])
+            want = np.minimum(self.deposits[w_idx], pf * 3.0 - self.cash[w_idx])
             tot_w = float(np.sum(want))
             if tot_w > EPS and self.bank_reserves[n] > 0.0:
-                # Bank panic tightens liquidity
-                liq_frac = 0.35 if shock_panic else 0.75
-                scale = min(1.0, (self.bank_reserves[n] * liq_frac) / tot_w)
-                paid = want * scale
+                sc = min(1.0, (self.bank_reserves[n] * (0.35 if shock_panic else 0.75)) / tot_w)
+                paid = want * sc
                 self.deposits[w_idx] -= paid
                 self.bank_reserves[n] -= float(np.sum(paid))
                 self.cash[w_idx] += paid
 
-    def _rebalance_jobs(self, n: int, idx: np.ndarray) -> None:
-        """Keep economy balanced: if food is expensive, unemployed/excess workers become farmers."""
-        non_player = idx[idx != self.player_idx]
-        if non_player.size == 0:
-            return
-        jobs = self.job[non_player]
-        # Unemployed seek work in highest-need sector
-        unemp = non_player[jobs == JOB_UNEMPLOYED]
-        if unemp.size > 0:
-            target_job = JOB_FARMER if self.price_food[n] > 6.5 else JOB_SMITH
-            switch = unemp[: max(1, unemp.size // 2)]
-            self.job[switch] = target_job
-        # Ensure minimum 30% farmers so no nation starves itself
-        n_farm = int(np.sum(self.job[idx] == JOB_FARMER))
-        if n_farm < max(2, int(idx.size * 0.30)):
-            cands = non_player[(self.job[non_player] != JOB_FARMER) & (self.job[non_player] != JOB_SOLDIER)]
-            if cands.size > 0:
-                self.job[cands[: max(1, int(idx.size * 0.05))]] = JOB_FARMER
-
     def _step_international_trade(self) -> None:
-        """Merchants arbitrage food/tool price differences across nations; FX adjusts."""
+        """Cross-border comparative-advantage trade across all 7 goods with transport cost & tariffs."""
         N = self.num_nations
         for i in range(N):
             for j in range(i + 1, N):
                 if self.at_war[i, j]:
                     continue
                 tariff = 0.02 if self.trade_pact[i, j] else 0.08
-                # Compare food prices in common FX terms
-                pi = self.price_food[i] * self.fx_rate[i]
-                pj = self.price_food[j] * self.fx_rate[j]
-                if abs(pi - pj) / max(pi, pj, EPS) < (tariff + 0.05):
-                    continue
-                exporter, importer = (i, j) if pi < pj else (j, i)
-                exp_idx = np.flatnonzero(self.nation == exporter)
-                imp_idx = np.flatnonzero(self.nation == importer)
-                exp_surplus = np.maximum(0.0, self.food[exp_idx] - 2.5)
-                tot_surp = float(np.sum(exp_surplus))
-                if tot_surp < 2.0:
-                    continue
-                qty = min(tot_surp * 0.2, float(imp_idx.size) * 0.25)
-                val_imp = qty * self.price_food[importer] * (1.0 - tariff)
-                # Importer treasury buys food for its citizens; exporter treasury receives payment
-                pay_imp = min(val_imp, self.treasury[importer] * 0.04)
-                if pay_imp < 1.0:
-                    continue
-                actual_qty = qty * (pay_imp / (val_imp + EPS))
-                # Move food
-                self.food[exp_idx] -= (exp_surplus / (tot_surp + EPS)) * actual_qty
-                self.food[imp_idx] += actual_qty / imp_idx.size
+                friction = tariff + TRANSPORT_COST
+                traded_any = False
+                for g in range(NUM_GOODS):
+                    pi = float(self.prices[i, g]) * self.fx_rate[i]
+                    pj = float(self.prices[j, g]) * self.fx_rate[j]
+                    if abs(pi - pj) / max(pi, pj, EPS) < (friction + 0.04):
+                        continue
+                    exp_n, imp_n = (i, j) if pi < pj else (j, i)
+                    exp_idx = np.flatnonzero(self.nation == exp_n)
+                    imp_idx = np.flatnonzero(self.nation == imp_n)
+                    exp_surp = np.maximum(0.0, self.inv[exp_idx, g] - 1.2)
+                    tot_s = float(np.sum(exp_surp))
+                    if tot_s < 1.5:
+                        continue
+                    qty = min(tot_s * 0.22, float(imp_idx.size) * 0.22)
+                    val_imp = qty * float(self.prices[imp_n, g]) * (1.0 - friction)
+                    pay_imp = min(val_imp, float(self.treasury[imp_n]) * 0.03)
+                    if pay_imp < 0.8:
+                        continue
+                    act_q = qty * (pay_imp / (val_imp + EPS))
+                    sell_share = exp_surp / (tot_s + EPS)
+                    self.inv[exp_idx, g] -= sell_share * act_q
+                    self.inv[imp_idx, g] += act_q / imp_idx.size
+                    self.trade_vol_cum[exp_n] += pay_imp
+                    self.trade_vol_cum[imp_n] += pay_imp
+                    traded_any = True
 
-                # Money settlement:
-                if self.configs[exporter].money == "commodity" and self.configs[importer].money == "commodity":
-                    # Gold/silver physically flows from importer to exporter!
-                    self.treasury[importer] -= pay_imp
-                    self.base_money_ledger[importer] -= pay_imp
-                    self.treasury[exporter] += pay_imp
-                    self.base_money_ledger[exporter] += pay_imp
-                else:
-                    # FX market adjusts: importer currency weakens, exporter strengthens slightly
-                    # Local treasuries settle internally via money changers (base money stays in each nation)
-                    self.fx_rate[importer] = float(np.clip(self.fx_rate[importer] * 0.997, 0.2, 5.0))
-                    self.fx_rate[exporter] = float(np.clip(self.fx_rate[exporter] * 1.003, 0.2, 5.0))
-                # Trade improves bilateral relations
-                self.relations[i, j] = min(100.0, self.relations[i, j] + 0.4)
-                self.relations[j, i] = self.relations[i, j]
+                    if self.configs[exp_n].money == "commodity" and self.configs[imp_n].money == "commodity":
+                        self.treasury[imp_n] -= pay_imp
+                        self.base_money_ledger[imp_n] -= pay_imp
+                        # Pay exporting citizens directly in gold/silver!
+                        self.cash[exp_idx] += sell_share * pay_imp
+                        self.base_money_ledger[exp_n] += pay_imp
+                    else:
+                        # Local FX desk pays exporting citizens from exporter treasury (zero-sum per nation!)
+                        local_pay = min(self.treasury[exp_n] * 0.04, pay_imp * (self.fx_rate[imp_n] / max(self.fx_rate[exp_n], EPS)))
+                        if local_pay > 0.0:
+                            self.treasury[exp_n] -= local_pay
+                            self.cash[exp_idx] += sell_share * local_pay
+                        self.fx_rate[imp_n] = float(np.clip(self.fx_rate[imp_n] * 0.998, 0.2, 5.0))
+                        self.fx_rate[exp_n] = float(np.clip(self.fx_rate[exp_n] * 1.002, 0.2, 5.0))
+                if traded_any:
+                    self.relations[i, j] = min(100.0, self.relations[i, j] + 0.5)
+                    self.relations[j, i] = self.relations[i, j]
 
     def _step_wars(self) -> None:
-        """Resolve ongoing wars: war financing, battles, weariness & peace treaties."""
         N = self.num_nations
         for i in range(N):
             for j in range(i + 1, N):
@@ -964,20 +1166,17 @@ class BalancedNationSim:
                     continue
                 self.war_weariness[i, j] += 1.0
                 self.war_weariness[j, i] += 1.0
-
-                # War financing per side
                 strength = [0.0, 0.0]
                 for side_k, n in enumerate((i, j)):
                     cfg = self.configs[n]
                     idx = np.flatnonzero(self.nation == n)
-                    spend = min(self.treasury[n] * 0.08, idx.size * self.price_food[n] * 0.6)
+                    pf = float(self.prices[n, G_GRAIN])
+                    spend = min(self.treasury[n] * 0.08, idx.size * pf * 0.6)
                     if spend > 0.0:
-                        # Pay soldiers/citizens from treasury (zero-sum base money!)
                         self.treasury[n] -= spend
                         self.cash[idx] += spend / idx.size
                     if cfg.finance == "interest":
-                        # Interest nation also issues war debt (and prints fiat if fiat currency)
-                        bond = idx.size * self.price_food[n] * 0.25
+                        bond = idx.size * pf * 0.25
                         self.war_debt[n] += bond
                         if cfg.money == "fiat":
                             self.treasury[n] += bond
@@ -985,37 +1184,40 @@ class BalancedNationSim:
                             self.money_created_cum[n] += bond
                         strength[side_k] = spend + bond * 0.5
                     else:
-                        # Islamic nation raises voluntary war gifts/Qard Hasan (no fiat printing unless fiat)
-                        gifts = np.minimum(self.cash[idx] * 0.02, self.price_food[n] * 0.4)
+                        gifts = np.minimum(self.cash[idx] * 0.02, pf * 0.4)
                         tot_g = float(np.sum(gifts))
                         self.cash[idx] -= gifts
                         self.treasury[n] += tot_g
                         strength[side_k] = spend + tot_g * 0.9
 
-                # Battle & minor casualties (non-graphic count; pop stays bounded)
                 if self.rng.random() < 0.35:
                     loser = i if (strength[0] * self.rng.uniform(0.8, 1.2) < strength[1] * self.rng.uniform(0.8, 1.2)) else j
                     self.casualties_cum[loser] += 1
 
-                # Peace treaty when war weariness is high (>= 14 months) or treasury low
                 if (
                     self.war_weariness[i, j] >= 14.0
                     or self.treasury[i] < self.initial_base_money[i] * 0.04
                     or self.treasury[j] < self.initial_base_money[j] * 0.04
                 ):
-                    self.at_war[i, j] = False
-                    self.at_war[j, i] = False
-                    self.war_weariness[i, j] = 0.0
-                    self.war_weariness[j, i] = 0.0
-                    self.relations[i, j] = max(-20.0, self.relations[i, j] + 25.0)
-                    self.relations[j, i] = self.relations[i, j]
+                    # Peace treaty: victor captures 8% of a contested resource region (global resource stock conserved!)
+                    victor, loser = (i, j) if strength[0] >= strength[1] else (j, i)
+                    best_r = int(np.argmax(self.res_stock[loser, :5]))
+                    xfer = float(self.res_stock[loser, best_r]) * 0.08
+                    if xfer > 1.0:
+                        self.res_stock[loser, best_r] -= xfer
+                        self.res_ledger[loser, best_r] -= xfer
+                        self.res_stock[victor, best_r] += xfer
+                        self.res_ledger[victor, best_r] += xfer
+                        self.res_cap[victor, best_r] = max(self.res_cap[victor, best_r], self.res_stock[victor, best_r])
+                    self.at_war[i, j] = self.at_war[j, i] = False
+                    self.war_weariness[i, j] = self.war_weariness[j, i] = 0.0
+                    self.relations[i, j] = self.relations[j, i] = max(-20.0, self.relations[i, j] + 25.0)
                     self._log_event(
                         "peace",
-                        f"Peace treaty signed between {self.configs[i].name} and {self.configs[j].name}.",
+                        f"Peace: {self.configs[victor].name} & {self.configs[loser].name} ({RESOURCE_NAMES[best_r]} border settled).",
                     )
 
     def _step_yearly_settlement(self) -> None:
-        """Yearly Zakat / Tax, Waqf yield, Central Bank policy/fiat issuance, Ageing, Diplomacy."""
         N = self.num_nations
         for n in range(N):
             cfg = self.configs[n]
@@ -1023,41 +1225,33 @@ class BalancedNationSim:
             if idx.size == 0:
                 continue
 
-            # --- Inflation & Central Bank / Fiat Money Law ---
             self.inflation_yoy[n] = (self.cpi[n] - self.prev_cpi[n]) / max(self.prev_cpi[n], EPS)
             self.prev_cpi[n] = self.cpi[n]
 
             if cfg.finance == "interest":
-                # Taylor rule: raise rate if inflation > 2%, cut if deflation
                 target_r = 0.03 + 1.4 * (self.inflation_yoy[n] - 0.02)
                 self.policy_rate[n] = float(np.clip(0.5 * self.policy_rate[n] + 0.5 * target_r, 0.005, 0.18))
             else:
                 self.policy_rate[n] = 0.0
 
             if cfg.money == "fiat":
-                # Annual fiat issuance (~2.5% base money growth, spent via treasury into economy)
                 issue = self.base_money_ledger[n] * 0.018
                 self.treasury[n] += issue
                 self.base_money_ledger[n] += issue
                 self.money_created_cum[n] += issue
-                # Slight FX drift toward purchasing power parity
-                self.fx_rate[n] = float(np.clip(1.0 / max(self.cpi[n], 0.25), 0.2, 5.0))
-            else:
-                self.fx_rate[n] = float(np.clip(1.0 / max(self.cpi[n], 0.25), 0.25, 5.0))
+            self.fx_rate[n] = float(np.clip(1.0 / max(self.cpi[n], 0.25), 0.2, 5.0))
 
-            # --- Yearly Redistribution: Zakat + Waqf (Islamic) vs Progressive Tax + Welfare (Interest) ---
+            # Canonical Yearly Redistribution (no outcome-targeted tuning!)
             if cfg.finance == "islamic":
-                # Zakat: 2.5% of wealth (cash + deposits) above nisab -> welfare_pool (direct to poor)
-                nisab = (NISAB_BASE * 0.5) * self.cpi[n]
+                nisab = NISAB_BASE * self.cpi[n]
                 wealth_liq = self.cash[idx] + self.deposits[idx] + self.equity[idx]
                 above = wealth_liq > nisab
                 if np.any(above):
                     a_idx = idx[above]
-                    zakat_due = (wealth_liq[above] - nisab) * 0.025
-                    # Pay from cash first, then deposits (backed 100% by bank reserves)
-                    from_c = np.minimum(self.cash[a_idx], zakat_due)
+                    z_due = (wealth_liq[above] - nisab) * ZAKAT_RATE
+                    from_c = np.minimum(self.cash[a_idx], z_due)
                     self.cash[a_idx] -= from_c
-                    rem = zakat_due - from_c
+                    rem = z_due - from_c
                     from_d = np.minimum(self.deposits[a_idx], rem)
                     tot_d = float(np.sum(from_d))
                     if tot_d > EPS and self.bank_reserves[n] > 0.0:
@@ -1069,7 +1263,6 @@ class BalancedNationSim:
                         from_d = np.zeros_like(rem)
                     self.welfare_pool[n] += float(np.sum(from_c) + np.sum(from_d))
 
-                # Voluntary Waqf / Sadaqah from wealthiest high-trust citizens
                 top = (self.cash[idx] > nisab * 3.0) & (self.trust[idx] > 0.55)
                 if np.any(top):
                     t_idx = idx[top]
@@ -1079,34 +1272,29 @@ class BalancedNationSim:
                     self.charity_given[t_idx] += gift
                     self.trust[t_idx] = np.minimum(1.0, self.trust[t_idx] + 0.02)
 
-                # Waqf distributes 5% of pool as public clinic/school stipend to poorest
                 if self.waqf_pool[n] > 5.0:
-                    waqf_aid = self.waqf_pool[n] * 0.05
-                    self.waqf_pool[n] -= waqf_aid
-                    self.welfare_pool[n] += waqf_aid
+                    w_aid = self.waqf_pool[n] * 0.05
+                    self.waqf_pool[n] -= w_aid
+                    self.welfare_pool[n] += w_aid
             else:
-                # Interest nation: flat/progressive income-proxy cash tax -> treasury & welfare
-                median_c = float(np.median(self.cash[idx]))
-                tax_rate = np.where(self.cash[idx] > median_c * 2.0, 0.04, 0.015)
-                tax = self.cash[idx] * tax_rate
+                med_c = float(np.median(self.cash[idx]))
+                tax_r = np.where(self.cash[idx] > med_c * 2.0, 0.04, 0.015)
+                tax = self.cash[idx] * tax_r
                 tot_tax = float(np.sum(tax))
                 self.cash[idx] -= tax
-                # 55% to treasury (services + war bond interest), 45% to welfare
                 self.treasury[n] += tot_tax * 0.55
                 self.welfare_pool[n] += tot_tax * 0.45
 
-                # Service war debt interest from treasury
                 if self.war_debt[n] > 1.0:
                     svc = min(self.treasury[n] * 0.25, self.war_debt[n] * self.policy_rate[n])
                     self.treasury[n] -= svc
-                    # Bondholders are top depositors (wealthy savers!)
                     tot_dep = float(np.sum(self.deposits[idx]))
                     if tot_dep > EPS:
                         self.cash[idx] += (self.deposits[idx] / tot_dep) * svc
                     else:
                         self.cash[idx] += svc / idx.size
 
-            # --- Generational Ageing & Inheritance (prevents wealth freezing in immortal agents) ---
+            # Generational Ageing & Apprenticeship Skill Inheritance (40% of parent's mastered skills!)
             self.age[idx] += 1.0
             retiring = idx[self.age[idx] >= 75.0]
             if retiring.size > 0:
@@ -1114,22 +1302,21 @@ class BalancedNationSim:
                     self.age[r_i] = 20.0
                     self.generation[r_i] += 1
                     self.health[r_i] = 1.0
-                    # Inheritance split: 70% stays with heir, 30% goes to community (heirs/siblings)
+                    # Heir inherits 40% of parent's skill mastery above baseline 0.90
+                    self.trade_skill[r_i] = 0.90 + 0.40 * np.maximum(0.0, self.trade_skill[r_i] - 0.90)
                     if self.cash[r_i] > 20.0:
                         split = self.cash[r_i] * 0.30
                         self.cash[r_i] -= split
-                        # Distribute to 3 random citizens in same nation (siblings/heirs)
                         heirs = self.rng.choice(idx, size=min(3, idx.size), replace=False)
                         self.cash[heirs] += split / heirs.size
                     if r_i == self.player_idx:
-                        msg = f"Generation {int(self.generation[r_i])}: Your heir inherits the household!"
+                        msg = f"Generation {int(self.generation[r_i])}: Your heir inherits the household & craft!"
                         self.player_log.append(msg)
                         self._log_event("heir", msg)
 
             self.gdp_last_year[n] = self.gdp_year_acc[n]
             self.gdp_year_acc[n] = 0.0
 
-        # --- Yearly Diplomacy, Alliances & War Declarations ---
         if N > 1:
             self._step_yearly_diplomacy()
 
@@ -1140,31 +1327,28 @@ class BalancedNationSim:
                 if self.at_war[i, j]:
                     continue
                 both_islamic = (self.configs[i].finance == "islamic" and self.configs[j].finance == "islamic")
-
-                # Tension rises from inflation/inequality stress; falls with trade & mediation
-                stress = 0.5 * (abs(self.inflation_yoy[i]) + abs(self.inflation_yoy[j]))
-                drift = self.rng.normal(1.5 if both_islamic else -0.5, 4.0) - stress * 12.0
+                # Resource scarcity feeds into diplomatic tension!
+                scarcity_i = float(np.mean(1.0 - np.clip(self.res_stock[i, :5] / np.maximum(self.res_initial[i, :5], 1.0), 0.0, 1.0)))
+                scarcity_j = float(np.mean(1.0 - np.clip(self.res_stock[j, :5] / np.maximum(self.res_initial[j, :5], 1.0), 0.0, 1.0)))
+                stress = 0.5 * (abs(self.inflation_yoy[i]) + abs(self.inflation_yoy[j])) + 0.35 * (scarcity_i + scarcity_j)
+                drift = self.rng.normal(1.5 if both_islamic else -0.4, 3.8) - stress * 8.0
                 self.relations[i, j] = float(np.clip(self.relations[i, j] + drift, -100.0, 100.0))
                 self.relations[j, i] = self.relations[i, j]
 
                 rel = self.relations[i, j]
-                # Trade pact at rel >= 30
                 if rel >= 30.0 and not self.trade_pact[i, j]:
                     self.trade_pact[i, j] = self.trade_pact[j, i] = True
-                    self._log_event("pact", f"Trade pact signed: {self.configs[i].name} & {self.configs[j].name}.")
+                    self._log_event("pact", f"Trade pact: {self.configs[i].name} & {self.configs[j].name}.")
                 elif rel < 5.0 and self.trade_pact[i, j]:
                     self.trade_pact[i, j] = self.trade_pact[j, i] = False
 
-                # Defence pact at rel >= 55
                 if rel >= 55.0 and not self.defence_pact[i, j]:
                     self.defence_pact[i, j] = self.defence_pact[j, i] = True
-                    self._log_event("pact", f"Defence alliance formed: {self.configs[i].name} & {self.configs[j].name}.")
+                    self._log_event("pact", f"Defence alliance: {self.configs[i].name} & {self.configs[j].name}.")
                 elif rel < 20.0 and self.defence_pact[i, j]:
                     self.defence_pact[i, j] = self.defence_pact[j, i] = False
 
-                # War declaration (if wars_enabled and relations very low)
                 if self.wars_enabled and rel < -30.0:
-                    # Two Islamic-finance nations strongly prefer mediation (10x lower war chance!)
                     base_p = 0.012 if both_islamic else 0.14
                     if self.rng.random() < base_p:
                         self.at_war[i, j] = self.at_war[j, i] = True
@@ -1174,14 +1358,11 @@ class BalancedNationSim:
                         self.wars_fought[j] += 1
                         self._log_event(
                             "war",
-                            f"War declared between {self.configs[i].name} and {self.configs[j].name}!",
+                            f"Resource war declared: {self.configs[i].name} vs {self.configs[j].name}!",
                         )
                     elif both_islamic and self.rng.random() < 0.4:
                         self.relations[i, j] = self.relations[j, i] = min(100.0, rel + 15.0)
-                        self._log_event(
-                            "mediation",
-                            f"{self.configs[i].name} & {self.configs[j].name} mediated their border dispute peacefully.",
-                        )
+                        self._log_event("mediation", f"{self.configs[i].name} & {self.configs[j].name} mediated peacefully.")
 
     # ------------------------------------------------------------------
     # Metrics & Serialization
@@ -1189,15 +1370,24 @@ class BalancedNationSim:
     def nation_metrics(self, n: int) -> Dict[str, Any]:
         cfg = self.configs[n]
         idx = np.flatnonzero(self.nation == n)
-        net_wealth = np.maximum(0.0, self.cash[idx] + self.deposits[idx] + self.equity[idx] - self.debt[idx])
-        gini = compute_gini(net_wealth)
-        poverty_line = self.price_food[n] * 6.0
-        poverty_rate = float(np.mean(net_wealth < poverty_line)) if idx.size > 0 else 0.0
+        net_w = np.maximum(0.0, self.cash[idx] + self.deposits[idx] + self.equity[idx] - self.debt[idx])
+        gini = compute_gini(net_w)
+        pov_line = float(self.prices[n, G_GRAIN]) * 6.0
+        pov_rate = float(np.mean(net_w < pov_line)) if idx.size > 0 else 0.0
         base_m = self.nation_base_money_actual(n)
         broad_m2 = float(np.sum(self.cash[idx]) + np.sum(self.deposits[idx]))
         total_debt = float(np.sum(self.debt[idx]) + self.war_debt[n])
         gdp_pc = (self.gdp_last_year[n] if self.tick >= 12 else self.gdp_month[n] * 12.0) / max(idx.size, 1)
         real_gdp_pc = gdp_pc / max(self.cpi[n], EPS)
+
+        # Resource stock % remaining
+        res_pct = {
+            RESOURCE_NAMES[r]: round(100.0 * float(self.res_stock[n, r]) / max(float(self.res_initial[n, r]), EPS), 1)
+            for r in range(NUM_RESOURCES)
+        }
+        # Dominant trade in this nation (shows emergent specialisation!)
+        r_counts = np.bincount(self.job[idx], minlength=len(ROLE_NAMES))
+        top_role = ROLE_NAMES[int(np.argmax(r_counts[:NUM_ACTIVE_ROLES]))]
 
         allies = [self.configs[j].name for j in range(self.num_nations) if j != n and (self.trade_pact[n, j] or self.defence_pact[n, j])]
         enemies = [self.configs[j].name for j in range(self.num_nations) if j != n and self.at_war[n, j]]
@@ -1205,6 +1395,8 @@ class BalancedNationSim:
         return {
             "id": n,
             "name": cfg.name,
+            "endowment": self.endowment_names[n],
+            "top_trade": top_role,
             "finance": cfg.finance,
             "money": cfg.money,
             "color": cfg.color,
@@ -1212,25 +1404,19 @@ class BalancedNationSim:
             "pop": int(idx.size),
             "gini": round(gini, 4),
             "gdp_real_pc": round(real_gdp_pc, 2),
-            "gdp_nominal": round(float(self.gdp_last_year[n] if self.tick >= 12 else self.gdp_month[n] * 12.0), 1),
             "cpi": round(float(self.cpi[n]), 3),
             "inflation_pct": round(float(self.inflation_yoy[n] * 100.0), 2),
             "base_money": round(base_m, 1),
             "broad_money_m2": round(broad_m2, 1),
-            "bank_reserves": round(float(self.bank_reserves[n]), 1),
             "total_debt": round(total_debt, 1),
-            "war_debt": round(float(self.war_debt[n]), 1),
-            "poverty_pct": round(poverty_rate * 100.0, 1),
+            "poverty_pct": round(pov_rate * 100.0, 1),
             "policy_rate_pct": round(float(self.policy_rate[n] * 100.0), 2),
             "fx_rate": round(float(self.fx_rate[n]), 3),
-            "price_food": round(float(self.price_food[n]), 2),
-            "price_tools": round(float(self.price_tools[n]), 2),
-            "treasury": round(float(self.treasury[n]), 1),
-            "welfare_pool": round(float(self.welfare_pool[n]), 1),
-            "waqf_pool": round(float(self.waqf_pool[n]), 1),
+            "prices": {GOOD_NAMES[g]: round(float(self.prices[n, g]), 2) for g in range(NUM_GOODS)},
+            "resources_pct": res_pct,
+            "trade_volume": round(float(self.trade_vol_cum[n]), 1),
             "defaults": int(self.defaults_cum[n]),
             "wars_fought": int(self.wars_fought[n]),
-            "casualties": int(self.casualties_cum[n]),
             "allies": allies,
             "enemies": enemies,
         }
@@ -1244,61 +1430,81 @@ class BalancedNationSim:
                     "gini": m["gini"],
                     "gdp_real_pc": m["gdp_real_pc"],
                     "cpi": m["cpi"],
-                    "inflation_pct": m["inflation_pct"],
-                    "broad_money_m2": m["broad_money_m2"],
                     "total_debt": m["total_debt"],
                     "poverty_pct": m["poverty_pct"],
+                    "trade_volume": m["trade_volume"],
                 }
                 for m in (self.nation_metrics(i) for i in range(self.num_nations))
             ],
         })
 
     def pareto_citizens(self, limit: int = 80) -> List[Dict[str, Any]]:
-        """Sample citizens (always including player) for end-of-run Pareto scatter (Net Wealth vs Trust/Community)."""
         net_w = np.maximum(0.0, self.cash + self.deposits + self.equity - self.debt)
         step = max(1, self.n_agents // limit)
         sample = list(range(0, self.n_agents, step))[:limit]
         if self.player_idx not in sample:
             sample[0] = self.player_idx
-        out = []
-        for i in sample:
-            ni = int(self.nation[i])
-            out.append({
+        return [
+            {
                 "id": int(i),
                 "is_player": i == self.player_idx,
-                "nation": ni,
-                "nation_name": self.configs[ni].name,
-                "color": self.configs[ni].color,
+                "nation": int(self.nation[i]),
+                "nation_name": self.configs[int(self.nation[i])].name,
+                "color": self.configs[int(self.nation[i])].color,
                 "wealth": round(float(net_w[i]), 1),
                 "community": round(float(self.charity_given[i] + self.trust[i] * 50.0), 1),
-            })
-        return out
+            }
+            for i in sample
+        ]
 
     def get_state(self, view_nation: Optional[int] = None) -> Dict[str, Any]:
         p = self.player_idx
         pn = int(self.nation[p])
         vn = pn if view_nation is None else int(max(0, min(self.num_nations - 1, view_nation)))
         v_idx = np.flatnonzero(self.nation == vn)
-        # Level-of-detail: show up to 40 local citizens on the pixel-art town map
         lod = v_idx[:40].tolist()
         if vn == pn and p not in lod:
             lod = [p] + lod[:39]
 
+        v_net = np.maximum(0.0, self.cash[v_idx] + self.deposits[v_idx] + self.equity[v_idx] - self.debt[v_idx])
+        v_max_w = max(float(np.percentile(v_net, 95)) if v_net.size else 1.0, 1.0)
+        # 20 sorted wealth bars for Lorenz / "Wealth Distribution" view
+        sorted_w = np.sort(v_net)
+        if sorted_w.size >= 20:
+            chunks = np.array_split(sorted_w, 20)
+            wealth_bars = [round(float(np.mean(ch)), 1) for ch in chunks]
+        else:
+            wealth_bars = [round(float(x), 1) for x in sorted_w]
+
         npcs = []
         for i in lod:
+            nw = max(0.0, float(self.cash[i] + self.deposits[i] + self.equity[i] - self.debt[i]))
             npcs.append({
                 "id": int(i),
                 "is_player": i == p,
-                "job": JOB_NAMES[int(self.job[i])],
+                "job": ROLE_NAMES[int(self.job[i])],
                 "x": round(float(self.pos_x[i]), 2),
                 "y": round(float(self.pos_y[i]), 2),
                 "cash": round(float(self.cash[i]), 1),
-                "health": round(float(self.health[i]), 2),
-                "age": int(self.age[i]),
+                "wealth_norm": round(min(1.0, nw / v_max_w), 2),
             })
 
+        links = []
+        for i in range(self.num_nations):
+            for j in range(i + 1, self.num_nations):
+                links.append({
+                    "a": i,
+                    "b": j,
+                    "relation": round(float(self.relations[i, j]), 1),
+                    "trade_pact": bool(self.trade_pact[i, j]),
+                    "defence_pact": bool(self.defence_pact[i, j]),
+                    "at_war": bool(self.at_war[i, j]),
+                })
+
         p_net = max(0.0, float(self.cash[p] + self.deposits[p] + self.equity[p] - self.debt[p]))
+        p_role = int(self.job[p]) if int(self.job[p]) < NUM_ACTIVE_ROLES else 0
         return {
+            "version": "0.2.0",
             "tick": self.tick,
             "total_ticks": self.total_ticks,
             "year": self.tick // 12,
@@ -1308,13 +1514,16 @@ class BalancedNationSim:
             "wars_enabled": self.wars_enabled,
             "n_agents": self.n_agents,
             "view_nation": vn,
+            "goods": [{"id": g, "name": GOOD_NAMES[g], "icon": GOOD_ICONS[g]} for g in range(NUM_GOODS)],
+            "roles": ROLE_NAMES[:NUM_ACTIVE_ROLES],
             "nations": [self.nation_metrics(i) for i in range(self.num_nations)],
             "player": {
                 "nation": pn,
                 "nation_name": self.configs[pn].name,
                 "finance": self.configs[pn].finance,
                 "money": self.configs[pn].money,
-                "job": JOB_NAMES[int(self.job[p])],
+                "job": ROLE_NAMES[int(self.job[p])],
+                "skill": round(float(self.trade_skill[p, p_role]), 2),
                 "age": int(self.age[p]),
                 "generation": int(self.generation[p]),
                 "cash": round(float(self.cash[p]), 1),
@@ -1322,8 +1531,7 @@ class BalancedNationSim:
                 "equity": round(float(self.equity[p]), 1),
                 "debt": round(float(self.debt[p]), 1),
                 "net_wealth": round(p_net, 1),
-                "food": round(float(self.food[p]), 1),
-                "tools": round(float(self.tools[p]), 1),
+                "inv": {GOOD_NAMES[g]: round(float(self.inv[p, g]), 1) for g in range(NUM_GOODS)},
                 "trust": round(float(self.trust[p]), 2),
                 "charity_given": round(float(self.charity_given[p]), 1),
                 "x": round(float(self.pos_x[p]), 2),
@@ -1331,6 +1539,8 @@ class BalancedNationSim:
                 "log": self.player_log[-6:],
             },
             "npcs": npcs,
+            "wealth_bars": wealth_bars,
+            "links": links,
             "events": self.events[-12:],
             "history": self.history,
             "pareto": self.pareto_citizens() if self.tick >= 12 else [],
@@ -1338,12 +1548,12 @@ class BalancedNationSim:
 
 
 def run_multi_seed_experiment(
-    seeds: List[int] = [1, 2, 3, 4, 5],
+    seeds: List[int] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
     npc_per_nation: int = 50,
     wars_enabled: bool = True,
     preset: str = "four_corners",
 ) -> Dict[str, Any]:
-    """Run identical 100-year headless simulations across multiple seeds and average results."""
+    """Run identical 100-year headless simulations across multiple seeds (endowments shuffled per seed!)."""
     per_seed = []
     for s in seeds:
         sim = BalancedNationSim(npc_per_nation=npc_per_nation, seed=s, wars_enabled=wars_enabled, preset=preset)
@@ -1364,6 +1574,7 @@ def run_multi_seed_experiment(
         debt_m, debt_s = _avg("total_debt")
         def_m, _ = _avg("defaults")
         war_m, _ = _avg("wars_fought")
+        trd_m, _ = _avg("trade_volume")
         summary.append({
             "name": per_seed[0][i]["name"],
             "finance": per_seed[0][i]["finance"],
@@ -1375,5 +1586,6 @@ def run_multi_seed_experiment(
             "total_debt_mean": debt_m, "total_debt_std": debt_s,
             "defaults_mean": def_m,
             "wars_fought_mean": war_m,
+            "trade_volume_mean": trd_m,
         })
     return {"seeds": seeds, "npc_per_nation": npc_per_nation, "wars_enabled": wars_enabled, "nations": summary}

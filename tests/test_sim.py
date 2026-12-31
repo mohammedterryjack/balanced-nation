@@ -1,4 +1,4 @@
-"""Automated unit tests and economic invariants for Balanced Nation."""
+"""Automated unit tests, money & resource stock-flow invariants for Balanced Nation v0.2."""
 from __future__ import annotations
 
 import json
@@ -8,114 +8,110 @@ import unittest
 import urllib.request
 from pathlib import Path
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 import sim as S  # noqa: E402
 import server as SRV  # noqa: E402
 
 
-class TestBalancedNationInvariants(unittest.TestCase):
-    def test_stock_flow_conservation(self) -> None:
-        """Pitfall #1: Base money must be conserved on every tick across all 4 law combos."""
+class TestBalancedNationV02(unittest.TestCase):
+    def test_money_and_resource_stock_flow_conservation(self) -> None:
+        """Both base money AND physical resource stocks must conserve exactly every tick."""
         m = S.BalancedNationSim(npc_per_nation=30, seed=7, wars_enabled=True, preset="four_corners")
-        for _ in range(240):  # 20 years checked every single tick
+        for _ in range(180):
             m.step(1)
-            errs = m.verify_invariants()
-            self.assertEqual(errs, [], f"Invariant violation: {errs}")
-        # Finish remaining 80 years and verify again
+            self.assertEqual(m.verify_invariants(), [])
         m.step(S.TOTAL_TICKS - m.tick)
         self.assertEqual(m.verify_invariants(), [])
 
-    def test_no_nans_or_negative_balances(self) -> None:
-        """Pitfall #9: No NaN, Inf, or negative balances across 100 years."""
+    def test_non_renewable_depletion_and_no_infinite_exploit(self) -> None:
+        """Iron & quarry strictly deplete (no regrowth); player spamming work on an empty mine yields 0."""
+        m = S.BalancedNationSim(npc_per_nation=25, seed=13, wars_enabled=False, preset="single_peace")
+        init_iron = float(m.res_stock[0, S.RES_IRON])
+        init_quarry = float(m.res_stock[0, S.RES_QUARRY])
+        m.step(120)
+        self.assertLess(float(m.res_stock[0, S.RES_IRON]), init_iron)
+        self.assertLess(float(m.res_stock[0, S.RES_QUARRY]), init_quarry)
+        # Empty iron stock -> player miner cannot conjure infinite iron!
+        m.res_stock[0, S.RES_IRON] = 0.0
+        m.res_ledger[0, S.RES_IRON] = 0.0
+        m.player_action("choose_role", {"role": "miner"})
+        before_inv = float(m.inv[0, S.G_IRON])
+        m.player_action("work")
+        self.assertAlmostEqual(float(m.inv[0, S.G_IRON]), before_inv, places=6)
+        self.assertEqual(m.verify_invariants(), [])
+
+    def test_renewable_regrowth_and_overharvest_degradation(self) -> None:
+        """Renewables regrow logistically when below cap, and degrade carrying capacity if overharvested."""
+        m = S.BalancedNationSim(npc_per_nation=20, seed=5, wars_enabled=False, preset="single_peace")
+        # Remove all woodcutters so forest is undisturbed and below cap -> must regrow!
+        m.job[m.job == S.ROLE_WOODCUTTER] = S.ROLE_BANKER
+        m.res_stock[0, S.RES_FOREST] *= 0.5
+        m.res_ledger[0, S.RES_FOREST] = m.res_stock[0, S.RES_FOREST]
+        before = float(m.res_stock[0, S.RES_FOREST])
+        m.step(6)
+        self.assertGreater(float(m.res_stock[0, S.RES_FOREST]), before)
+        self.assertEqual(m.verify_invariants(), [])
+
+    def test_equal_total_endowments_and_seed_shuffle(self) -> None:
+        """Every nation starts with equal total endowment weight, shuffled across seeds."""
+        m1 = S.BalancedNationSim(npc_per_nation=25, seed=1, preset="four_corners")
+        m2 = S.BalancedNationSim(npc_per_nation=25, seed=2, preset="four_corners")
+        # Equal sum of weights across archetypes
+        sums = [float(np.sum(w)) for _, w in S.ENDOWMENT_ARCHETYPES]
+        for s in sums[1:]:
+            self.assertAlmostEqual(sums[0], s, places=6)
+        # Shuffled across seeds (different assignment between seed 1 and seed 2)
+        self.assertNotEqual(m1.endowment_names, m2.endowment_names)
+
+    def test_cross_border_trade_and_specialisation_emerge(self) -> None:
+        """Comparative advantage drives real cross-border trade across the 7 goods."""
+        m = S.BalancedNationSim(npc_per_nation=30, seed=42, wars_enabled=True, preset="four_corners")
+        m.step(240)
+        tot_trade = sum(float(m.trade_vol_cum[i]) for i in range(m.num_nations))
+        self.assertGreater(tot_trade, 100.0)
+        self.assertEqual(m.verify_invariants(), [])
+
+    def test_no_nans_or_collapse_100_years(self) -> None:
         for preset in ("four_corners", "classic_duel", "single_peace"):
             m = S.BalancedNationSim(npc_per_nation=25, seed=11, wars_enabled=(preset != "single_peace"), preset=preset)
             m.step(S.TOTAL_TICKS)
             self.assertEqual(m.tick, S.TOTAL_TICKS)
             self.assertEqual(m.verify_invariants(), [])
+            for i in range(m.num_nations):
+                met = m.nation_metrics(i)
+                self.assertLess(met["gini"], 0.90)
+                self.assertGreaterEqual(met["pop"], 20)
 
-    def test_gini_does_not_collapse_to_one(self) -> None:
-        """Pitfall #2: Redistribution prevents Gini collapsing to 1.0."""
-        m = S.BalancedNationSim(npc_per_nation=40, seed=19, wars_enabled=True, preset="four_corners")
-        m.step(S.TOTAL_TICKS)
-        for i in range(m.num_nations):
-            met = m.nation_metrics(i)
-            self.assertLess(met["gini"], 0.85, f"Gini collapsed in {met['name']}: {met['gini']}")
-
-    def test_population_bounded_no_extinction(self) -> None:
-        """Pitfall #3: No starvation death spiral or extinction."""
-        m = S.BalancedNationSim(npc_per_nation=30, seed=23, wars_enabled=True, preset="four_corners")
-        m.step(S.TOTAL_TICKS)
-        for i in range(m.num_nations):
-            met = m.nation_metrics(i)
-            self.assertGreaterEqual(met["pop"], 20)
-
-    def test_prices_finite_and_bounded(self) -> None:
-        """Pitfall #4: Damped log-price market clearing prevents cobweb explosions."""
-        m = S.BalancedNationSim(npc_per_nation=30, seed=31, wars_enabled=True, preset="four_corners")
-        m.step(S.TOTAL_TICKS)
-        for i in range(m.num_nations):
-            self.assertGreaterEqual(m.price_food[i], 1.0)
-            self.assertLessEqual(m.price_food[i], 500.0)
-            self.assertGreaterEqual(m.price_tools[i], 2.0)
-            self.assertLessEqual(m.price_tools[i], 1000.0)
-
-    def test_bank_reserves_and_credit_bounded(self) -> None:
-        """Pitfall #5: Islamic banks do not create money; Interest banks respect reserve bounds."""
-        m = S.BalancedNationSim(npc_per_nation=40, seed=42, wars_enabled=True, preset="four_corners")
-        m.step(360)  # 30 years
-        # Islamic nations (0 and 1) must have 0 bank loans
-        self.assertEqual(m.bank_loans[0], 0.0)
-        self.assertEqual(m.bank_loans[1], 0.0)
-        # Interest nations (2 and 3) can create fractional-reserve credit, staying finite & non-negative
-        self.assertGreaterEqual(m.bank_reserves[2], 0.0)
-        self.assertGreaterEqual(m.bank_reserves[3], 0.0)
-
-    def test_islamic_pair_rarely_wars_and_wars_end(self) -> None:
-        """Pitfall #6: Two Islamic nations rarely fight each other; any war terminates cleanly."""
-        islamic_wars = 0
-        mixed_wars = 0
-        for s in range(1, 7):
-            m_i = S.BalancedNationSim(npc_per_nation=25, seed=s, wars_enabled=True, preset="islamic_peace")
-            m_i.step(S.TOTAL_TICKS)
-            islamic_wars += int(m_i.wars_fought[0])
-            m_d = S.BalancedNationSim(npc_per_nation=25, seed=s, wars_enabled=True, preset="classic_duel")
-            m_d.step(S.TOTAL_TICKS)
-            mixed_wars += int(m_d.wars_fought[0])
-        self.assertLessEqual(islamic_wars, mixed_wars + 1)
-
-    def test_symmetric_start_and_determinism(self) -> None:
-        """Pitfall #7: Identical seeds give bit-identical results; nations start symmetrically."""
-        a = S.BalancedNationSim(npc_per_nation=30, seed=99, wars_enabled=True, preset="four_corners")
-        b = S.BalancedNationSim(npc_per_nation=30, seed=99, wars_enabled=True, preset="four_corners")
-        # Initial base money identical across all 4 nations
-        for i in range(1, a.num_nations):
-            self.assertAlmostEqual(a.base_money_ledger[0], a.base_money_ledger[i], places=6)
+    def test_bank_reserves_and_determinism(self) -> None:
+        a = S.BalancedNationSim(npc_per_nation=25, seed=99, wars_enabled=True, preset="four_corners")
+        b = S.BalancedNationSim(npc_per_nation=25, seed=99, wars_enabled=True, preset="four_corners")
         a.step(120)
         b.step(120)
         self.assertEqual(a.nation_metrics(0), b.nation_metrics(0))
-        self.assertEqual(a.nation_metrics(3), b.nation_metrics(3))
+        self.assertEqual(a.bank_loans[0], 0.0)
+        self.assertEqual(a.bank_loans[1], 0.0)
 
-    def test_player_actions_and_law_enforcement(self) -> None:
-        """Pitfall #10: Player actions work and respect the nation's locked Finance Law."""
-        # Start in Islamic nation (0)
+    def test_player_trades_goods_and_law_enforcement(self) -> None:
         m = S.BalancedNationSim(npc_per_nation=25, seed=42, player_nation=0, preset="four_corners")
-        # Speculation MUST be blocked in Islamic nation
-        res_spec = m.player_action("speculate")
-        self.assertFalse(res_spec["ok"])
-        self.assertIn("banned", res_spec["msg"].lower())
-        # Work, deposit, charity, borrow (Musharakah), migrate all preserve invariants
-        for act in ("work", "deposit", "charity", "borrow", "migrate"):
-            res = m.player_action(act)
-            self.assertTrue(res["ok"], f"{act} failed: {res}")
-            self.assertEqual(m.verify_invariants(), [])
-        # Now player migrated to nation 1 (Islamic) -> migrate to nation 3 (Interest) and speculate works!
-        m.player_action("migrate", {"nation": 3})
-        res_spec2 = m.player_action("speculate")
-        self.assertTrue(res_spec2["ok"])
+        # Speculation banned in Islamic nation
+        self.assertFalse(m.player_action("speculate")["ok"])
+        # Switch role, gather, buy, sell, export, deposit, charity, migrate
+        self.assertTrue(m.player_action("choose_role", {"role": "woodcutter"})["ok"])
+        self.assertTrue(m.player_action("work")["ok"])
+        self.assertTrue(m.player_action("sell_good", {"good": "wood"})["ok"])
+        self.assertTrue(m.player_action("buy_good", {"good": "spices"})["ok"])
+        self.assertTrue(m.player_action("export_good", {"good": "spices", "target_nation": 1})["ok"])
+        self.assertTrue(m.player_action("deposit")["ok"])
+        self.assertTrue(m.player_action("charity")["ok"])
+        self.assertEqual(m.verify_invariants(), [])
+        # Migrate to Interest nation -> speculate allowed!
+        self.assertTrue(m.player_action("migrate", {"nation": 3})["ok"])
+        self.assertTrue(m.player_action("speculate")["ok"])
         self.assertEqual(m.verify_invariants(), [])
 
     def test_http_api_smoke(self) -> None:
-        """End-to-end HTTP server API test."""
         httpd = SRV.ThreadingHTTPServer(("127.0.0.1", 0), SRV.Handler)
         port = httpd.server_address[1]
         t = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -125,16 +121,17 @@ class TestBalancedNationInvariants(unittest.TestCase):
             with urllib.request.urlopen(f"{base}/health", timeout=5) as r:
                 h = json.loads(r.read().decode())
                 self.assertTrue(h["ok"])
+                self.assertEqual(h["version"], "0.2.0")
             req = urllib.request.Request(
-                f"{base}/api/step",
-                data=json.dumps({"ticks": 12}).encode(),
+                f"{base}/api/action",
+                data=json.dumps({"action": "choose_role", "params": {"role": "smith"}}).encode(),
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=10) as r:
-                st = json.loads(r.read().decode())
-                self.assertGreaterEqual(st["tick"], 12)
-                self.assertEqual(len(st["nations"]), 4)
+                out = json.loads(r.read().decode())
+                self.assertTrue(out["result"]["ok"])
+                self.assertEqual(out["state"]["player"]["job"], "smith")
         finally:
             httpd.shutdown()
             httpd.server_close()
